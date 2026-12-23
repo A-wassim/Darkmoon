@@ -1,0 +1,53 @@
+x-app: &app
+  build: { context: ., dockerfile: backend/Dockerfile }
+  image: cti-platform
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgresql+psycopg://cti:${POSTGRES_PASSWORD:?set it in .env}@db/cti
+    COOKIE_SECURE: "1"
+    NVD_YEARS: ${NVD_YEARS:-}
+    TOR_PROXY: socks5h://tor:9050
+  volumes: [appdata:/data]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: cti, POSTGRES_DB: cti, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env}" }
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U cti"], interval: 5s, retries: 20 }
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: python -m app.manage migrate
+    depends_on: { db: { condition: service_healthy } }
+
+  api:
+    <<: *app
+    # Only the proxy can reach this port, so its forwarded client address can be trusted.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  worker:
+    <<: *app
+    command: python -m app.worker
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { DOMAIN: "${DOMAIN:-localhost}" }
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
+    depends_on: [api]
+
+  # Only needed for .onion pages: docker compose --profile tor up -d
+  tor:
+    image: dockurr/tor
+    profiles: [tor]
+    restart: unless-stopped
+
+volumes: { dbdata: {}, appdata: {}, caddydata: {} }

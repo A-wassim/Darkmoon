@@ -1,0 +1,227 @@
+from datetime import datetime
+
+from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base, UTCDateTime, now
+
+
+def _user_fk():
+    return mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(10), default="analyst")  # admin | analyst
+    is_active: Mapped[bool] = mapped_column(default=True)
+    notify_email: Mapped[str] = mapped_column(String(254), default="")
+    email_alerts: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
+class LoginSession(Base):
+    __tablename__ = "sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class Indicator(Base):
+    __tablename__ = "indicators"
+    __table_args__ = (UniqueConstraint("user_id", "type", "value"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    type: Mapped[str] = mapped_column(String(10))  # email | username | domain | keyword | group
+    value: Mapped[str] = mapped_column(String(254))
+    schedule: Mapped[str] = mapped_column(String(10), default="daily")  # hourly | daily | weekly
+    severity: Mapped[str] = mapped_column(String(10), default="auto")
+    active: Mapped[bool] = mapped_column(default=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    last_checked: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    next_run: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
+class Finding(Base):
+    """One hit. The content_hash row outlives its text so purged or ignored hits never re-alert."""
+    __tablename__ = "findings"
+    __table_args__ = (UniqueConstraint("indicator_id", "content_hash"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    indicator_id: Mapped[int] = mapped_column(ForeignKey("indicators.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(60))
+    url: Mapped[str] = mapped_column(Text, default="")
+    title: Mapped[str] = mapped_column(Text, default="")
+    snippet: Mapped[str] = mapped_column(Text, default="")
+    content_hash: Mapped[str] = mapped_column(String(64))
+    confidence: Mapped[int]
+    severity: Mapped[str] = mapped_column(String(10))
+    # new | reviewed | false_positive | ignored | expired
+    status: Mapped[str] = mapped_column(String(15), default="new")
+    locked: Mapped[bool] = mapped_column(default=False)
+    seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now, index=True)
+    indicator: Mapped[Indicator] = relationship()
+
+
+class WatchedPage(Base):
+    __tablename__ = "watched_pages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    url: Mapped[str] = mapped_column(String(1000), unique=True)
+    active: Mapped[bool] = mapped_column(default=True)
+    last_checked: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
+
+class Product(Base):
+    __tablename__ = "products"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    vendor: Mapped[str] = mapped_column(String(120), default="")
+    name: Mapped[str] = mapped_column(String(200))
+    version: Mapped[str] = mapped_column(String(80), default="")
+    cpe: Mapped[str] = mapped_column(String(300), default="")
+    context: Mapped[str] = mapped_column(String(200), default="")
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
+class CVE(Base):
+    __tablename__ = "cves"
+    id: Mapped[str] = mapped_column(String(25), primary_key=True)
+    summary: Mapped[str] = mapped_column(Text)
+    cvss: Mapped[float | None]
+    severity: Mapped[str] = mapped_column(String(10), default="")
+    vector: Mapped[str] = mapped_column(String(300), default="")
+    published: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    modified: Mapped[datetime] = mapped_column(UTCDateTime)
+    epss: Mapped[float | None]
+    kev: Mapped[bool] = mapped_column(default=False)
+    references: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class CpeRange(Base):
+    """One vulnerable CPE criterion from NVD, split up so it can be indexed."""
+    __tablename__ = "cpe_ranges"
+    __table_args__ = (Index("ix_cpe_product_vendor", "product", "vendor"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cve_id: Mapped[str] = mapped_column(ForeignKey("cves.id", ondelete="CASCADE"), index=True)
+    vendor: Mapped[str] = mapped_column(String(200))
+    product: Mapped[str] = mapped_column(String(300))
+    version: Mapped[str] = mapped_column(String(200))
+    update: Mapped[str] = mapped_column(String(200))
+    start_incl: Mapped[str | None] = mapped_column(String(200))
+    start_excl: Mapped[str | None] = mapped_column(String(200))
+    end_incl: Mapped[str | None] = mapped_column(String(200))
+    end_excl: Mapped[str | None] = mapped_column(String(200))
+
+
+class CVEProduct(Base):
+    __tablename__ = "cve_products"
+    __table_args__ = (UniqueConstraint("product_id", "cve_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cve_id: Mapped[str] = mapped_column(ForeignKey("cves.id", ondelete="CASCADE"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
+    matched_on: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open | fixed | ignored
+    seen_severity: Mapped[str] = mapped_column(String(10), default="")
+    seen_kev: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    cve: Mapped[CVE] = relationship()
+    product: Mapped[Product] = relationship()
+
+
+class RansomGroup(Base):
+    __tablename__ = "ransom_groups"
+    name: Mapped[str] = mapped_column(String(120), primary_key=True)
+    altname: Mapped[str] = mapped_column(String(300), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    victims_count: Mapped[int | None]
+    first_seen: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_seen: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    yara: Mapped[list | None] = mapped_column(JSON)  # [{filename, content}]
+    notes: Mapped[list | None] = mapped_column(JSON)  # [{name, content}]
+    detail_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class RansomVictim(Base):
+    __tablename__ = "ransom_victims"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ext_key: Mapped[str] = mapped_column(String(64), unique=True)
+    victim: Mapped[str] = mapped_column(Text)
+    group_name: Mapped[str] = mapped_column(String(120), index=True)
+    domain: Mapped[str] = mapped_column(String(300), default="")
+    country: Mapped[str] = mapped_column(String(10), default="")
+    industry: Mapped[str] = mapped_column(String(120), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    attack_date: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    discovered: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    leak_url: Mapped[str] = mapped_column(Text, default="")
+    permalink: Mapped[str] = mapped_column(Text, default="")
+
+
+class IoC(Base):
+    __tablename__ = "iocs"
+    __table_args__ = (UniqueConstraint("group_name", "type", "value"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_name: Mapped[str] = mapped_column(String(120), index=True)
+    type: Mapped[str] = mapped_column(String(20), index=True)
+    value: Mapped[str] = mapped_column(String(1000))
+    source: Mapped[str] = mapped_column(String(60))
+    confidence: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    type: Mapped[str] = mapped_column(String(10))  # finding | cve
+    title: Mapped[str] = mapped_column(Text)
+    message: Mapped[str] = mapped_column(Text, default="")
+    severity: Mapped[str] = mapped_column(String(10), default="medium")
+    link: Mapped[str] = mapped_column(String(300), default="")
+    is_read: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now, index=True)
+    email_status: Mapped[str] = mapped_column(String(10), default="pending", index=True)  # pending | sent | failed | skipped
+    email_attempts: Mapped[int] = mapped_column(default=0)
+    email_next: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
+class NotificationLog(Base):
+    __tablename__ = "notification_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    recipient: Mapped[str] = mapped_column(String(254))
+    alerts: Mapped[int]
+    status: Mapped[str] = mapped_column(String(10))
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=now, index=True)
+    actor: Mapped[str] = mapped_column(String(254))
+    action: Mapped[str] = mapped_column(String(60))
+    detail: Mapped[str] = mapped_column(Text, default="")
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class JobRun(Base):
+    __tablename__ = "job_runs"
+    name: Mapped[str] = mapped_column(String(30), primary_key=True)
+    requested: Mapped[bool] = mapped_column(default=False)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    ok_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    message: Mapped[str] = mapped_column(Text, default="")

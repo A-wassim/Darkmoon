@@ -1,0 +1,91 @@
+"""Email delivery. Alerts waiting for the same person go out together as one message."""
+import smtplib
+import ssl
+from collections import defaultdict
+from datetime import timedelta
+from email.message import EmailMessage
+from html import escape
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import now
+from ..models import Alert, NotificationLog, User
+from ..security import get_setting
+
+RETRY_MINUTES = [1, 5, 15, 60, 240]
+MAX_LISTED = 50
+
+
+def send_mail(db: Session, to: str, subject: str, text: str, html: str) -> None:
+    cfg = {k: get_setting(db, f"smtp_{k}") for k in ("host", "port", "tls", "user", "password", "from")}
+    if not cfg["host"] or not cfg["from"]:
+        raise RuntimeError("SMTP server and sender address are not set")
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = cfg["from"], to, " ".join(subject.split())[:200]
+    msg.set_content(text)
+    msg.add_alternative(html, subtype="html")
+    tls = ssl.create_default_context()
+    if cfg["tls"] == "ssl":
+        smtp = smtplib.SMTP_SSL(cfg["host"], int(cfg["port"]), timeout=30, context=tls)
+    else:
+        smtp = smtplib.SMTP(cfg["host"], int(cfg["port"]), timeout=30)
+    with smtp:
+        if cfg["tls"] == "starttls":
+            smtp.starttls(context=tls)
+        if cfg["user"]:
+            smtp.login(cfg["user"], cfg["password"])
+        smtp.send_message(msg)
+
+
+def render(alerts: list[Alert], base_url: str) -> tuple[str, str, str]:
+    base = base_url.rstrip("/")
+    subject = f"[CTI] {alerts[0].title}" if len(alerts) == 1 else f"[CTI] {len(alerts)} new alerts"
+    text, html = [], []
+    for a in alerts[:MAX_LISTED]:
+        link = f"{base}/{a.link}"
+        text.append(f"[{a.severity.upper()}] {a.title}\n{a.message}\n{link}\n")
+        html.append(f'<div style="margin:0 0 20px"><b>[{escape(a.severity.upper())}] {escape(a.title)}</b>'
+                    f'<p style="white-space:pre-line;margin:6px 0">{escape(a.message)}</p>'
+                    f'<a href="{escape(link)}">Open in the platform</a></div>')
+    if len(alerts) > MAX_LISTED:
+        more = f"…and {len(alerts) - MAX_LISTED} more in your inbox: {base}/#/alerts"
+        text.append(more)
+        html.append(f"<p>{escape(more)}</p>")
+    return subject, "\n".join(text), f'<div style="font-family:sans-serif;max-width:640px">{"".join(html)}</div>'
+
+
+def send_pending(db: Session) -> str | None:
+    pending = db.scalars(select(Alert).where(Alert.email_status == "pending", Alert.email_next <= now())
+                         .order_by(Alert.id)).all()
+    by_user = defaultdict(list)
+    for a in pending:
+        by_user[a.user_id].append(a)
+    configured = bool(get_setting(db, "smtp_host") and get_setting(db, "smtp_from"))
+    sent = failed = 0
+    for user_id, alerts in by_user.items():
+        user = db.get(User, user_id)
+        to = user.notify_email or user.email
+        if not configured or not user.email_alerts or not user.is_active:
+            for a in alerts:
+                a.email_status = "skipped"
+            db.commit()
+            continue
+        error = ""
+        try:
+            send_mail(db, to, *render(alerts, get_setting(db, "public_url")))
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"[:500]
+        for a in alerts:
+            a.email_attempts += 1
+            if not error:
+                a.email_status = "sent"
+            elif a.email_attempts > len(RETRY_MINUTES):
+                a.email_status = "failed"
+            else:
+                a.email_next = now() + timedelta(minutes=RETRY_MINUTES[a.email_attempts - 1])
+        db.add(NotificationLog(user_id=user_id, recipient=to, alerts=len(alerts),
+                               status="failed" if error else "sent", error=error))
+        db.commit()
+        sent, failed = sent + (not error), failed + bool(error)
+    return f"{sent} emails sent, {failed} failed" if sent or failed else None
