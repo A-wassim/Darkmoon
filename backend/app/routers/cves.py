@@ -4,13 +4,13 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import config
 from ..db import get_db, now
-from ..models import CVE, CpeRange, CVEDecision, CVEProduct, Product, User
+from ..models import CVE, CpeRange, CVEDecision, CVEProduct, Product, RansomGroup, User
 from ..security import audit, current_user
 from ..services.cve import PURL_TYPES, refresh_osv, slug, split_cpe, split_purl
 from ..services.matching import MANUAL, decide, other_names, priority, product_name, sync_product
@@ -216,7 +216,11 @@ def get_cve(id_: str, user: User = Depends(current_user), db: Session = Depends(
         CVEProduct.cve_id == c.id, Product.user_id == user.id)).all()
     history = db.execute(select(CVEDecision, Product).join(CVEProduct, CVEProduct.id == CVEDecision.link_id).join(Product).where(
         CVEProduct.cve_id == c.id, Product.user_id == user.id).order_by(CVEDecision.id.desc()).limit(100)).all()
+    # The profiles are JSON, so narrow down with a text search and then check properly.
+    groups = [g.name for g in db.scalars(select(RansomGroup).where(cast(RansomGroup.profile, String).contains(c.id)))
+              if c.id in g.profile.get("cves", [])]
     return dump(c) | {
+        "groups": groups,
         "affected": [dump(a, "id", "cve_id") for a in affected],
         "links": [dump(x, "seen_severity", "seen_kev") | {"link_id": x.id, "product": product_name(p)} for x, p in links],
         "history": [dump(d) | {"product": product_name(p)} for d, p in history]}

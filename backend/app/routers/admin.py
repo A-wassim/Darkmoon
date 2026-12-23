@@ -19,7 +19,7 @@ from .common import Page, dump, owned, paginate
 from .ransom import victims_per_day
 
 router = APIRouter(prefix="/api")
-JOB_NAMES = ("cve", "older_cves", "ransomware", "indicators", "email", "retention")
+JOB_NAMES = ("cve", "older_cves", "ransomware", "groups", "indicators", "email", "retention")
 
 
 # --- dashboard and inbox (every user) ---

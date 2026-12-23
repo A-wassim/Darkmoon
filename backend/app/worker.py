@@ -9,7 +9,7 @@ from datetime import timedelta
 from . import config
 from .db import SessionLocal, now
 from .models import JobRun
-from .services import darkweb, matching, notify, ransomware
+from .services import darkweb, groups, matching, notify, ransomware
 
 log = logging.getLogger("cti.worker")
 TICK_SECONDS = 10
@@ -19,6 +19,7 @@ JOBS = {
     "cve": (matching.run, timedelta(hours=24)),
     "older_cves": (matching.lookup_missing, None),
     "ransomware": (ransomware.run, timedelta(hours=1)),
+    "groups": (groups.collect, None),
     "indicators": (darkweb.run_due, None),
     "email": (notify.send_pending, None),
     "retention": (darkweb.purge, timedelta(hours=24)),

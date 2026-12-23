@@ -39,13 +39,19 @@ Open a CVE to decide: it affects us, it does not, fixed, accept the risk (with a
 
 After you update software, change its version under **Products**. CVEs that no longer apply are marked fixed. If an accepted risk gets worse or its review date arrives, you get an alert.
 
+### Ransomware pages
+
+The overview shows who is attacking, where and in which industries. A group's page shows how it works and warns you when a CVE linked to it is open on one of your products.
+
+Without a key, Ransomware.live allows one request a minute. The last 12 months of victims therefore need about 12 minutes on the first start, and the YARA rules of all groups about 8 hours, the most active groups first. This continues where it stopped after a restart. Opening a group moves it to the front.
+
 ### API keys
 
 All optional. Enter them under **Settings → Data sources**. They are stored encrypted, never in a file you might commit.
 
 | Key | What it adds |
 |---|---|
-| Ransomware.live (free) | Ransom notes and indicators of compromise |
+| Ransomware.live (free, from <https://www.ransomware.live/my>) | Ransom notes and most indicators of compromise, and much faster collection. The service without a key is [not meant for business use](https://www.ransomware.live/api) |
 | Have I Been Pwned (paid) | Checking email addresses |
 
 ## Back up and restore

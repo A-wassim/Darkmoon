@@ -4,9 +4,9 @@ import httpx
 import pytest
 
 from app.db import now
-from app.models import Alert, Finding, Indicator, IoC, RansomGroup, RansomVictim, WatchedPage
-from app.security import set_setting
+from app.models import Alert, Finding, Indicator, RansomVictim, WatchedPage
 from app.services import darkweb, ransomware
+from tests.conftest import fake_api
 
 
 @pytest.fixture
@@ -73,41 +73,6 @@ def test_pro_field_names():
     v = ransomware.parse_victim({"post_title": "Acme", "group_name": "x", "website": "acme.com", "published": "2026-01-01 10:00:00.1",
                                  "permalink": "javascript:alert(1)"})
     assert v["domain"] == "acme.com" and v["attack_date"].year == 2026 and v["permalink"] == ""
-
-
-def fake_api(monkeypatch, routes, seen=None):
-    def handler(request):
-        if seen is not None:
-            seen.append(request)
-        data = routes.get(request.url.path)
-        return httpx.Response(404) if data is None else data if isinstance(data, httpx.Response) else httpx.Response(200, json=data)
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real(**{k: v for k, v in kw.items() if k != "proxy"}, transport=httpx.MockTransport(handler)))
-
-
-def test_group_detail_pro(db, monkeypatch):
-    set_setting(db, "ransomware_live_key", "k")
-    g = RansomGroup(name="akira", altname="", description="")
-    db.add(g)
-    db.commit()
-    seen = []
-    fake_api(monkeypatch, {
-        "/yara/akira": {"rules": [{"filename": "a.yar", "content": "rule a {}"}]}, "/groups/akira": {"description": "About<br>it"},
-        "/ransomnotes/akira": {"ransomnotes": ["note1"]}, "/ransomnotes/akira/note1": {"content": "Write to x@evil.example"},
-        "/iocs/akira": {"group": "akira", "iocs": {"md5": ["d41d8cd98f00b204e9800998ecf8427e"]}}}, seen)
-    ransomware.refresh_group(db, g)
-    assert all(r.headers["x-api-key"] == "k" for r in seen)
-    assert g.description == "About\nit" and g.notes[0]["name"] == "note1" and g.yara[0]["filename"] == "a.yar"
-    assert {(i.type, i.source) for i in db.query(IoC)} == {("email", "Ransom note"), ("md5", "Ransomware.live")}
-
-
-def test_group_detail_free(db, monkeypatch):
-    g = RansomGroup(name="akira", altname="", description="")
-    db.add(g)
-    db.commit()
-    fake_api(monkeypatch, {"/v2/yara/akira": httpx.Response(200, text="rule a {}")})
-    ransomware.refresh_group(db, g)
-    assert g.yara == [{"filename": "akira.yar", "content": "rule a {}"}]
 
 
 def test_run_due_reports_source_errors_and_reschedules(db, ind, monkeypatch):

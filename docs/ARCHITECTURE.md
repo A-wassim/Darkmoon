@@ -8,7 +8,7 @@ Browser ──JSON──> API (FastAPI) ──> Database <── Worker ──> 
                                                         ──> Email server
 ```
 
-The API and the worker are separate processes that share only the database. The API also calls out in four cases: looking up a product's PURL, loading a ransomware group's details, sending a test email, and looking up a watched page's address when it is saved.
+The API and the worker are separate processes that share only the database. The API also calls out in four cases: looking up a product's PURL, loading a ransomware group's details when there is a key, sending a test email, and looking up a watched page's address when it is saved.
 
 ## Code map
 
@@ -43,6 +43,8 @@ The API and the worker are separate processes that share only the database. The 
 **Findings.** Each finding has a fingerprint, unique per indicator. When retention removes a finding's text the fingerprint stays, so the same hit is never reported twice. Other people's email addresses and long numbers are masked before anything is saved.
 
 **Alerts.** Everything goes through `raise_alerts` in `services/alerts.py`. It applies each person's choices (`User.alert_prefs`: kind, channel, lowest severity) when the alert is made. An alert someone wants only by email is stored with `in_app` off, so it does not show in their list.
+
+**Ransomware data.** `services/ransomware.py` fetches new victims and all group profiles every hour. `services/groups.py` adds the rest in the background, in rounds of one older month and one group: every 65 seconds without a key, because the free API allows one request a minute per endpoint, and every 20 seconds with one. If the platform was off for most of a day, the months in between are loaded again, since the list of latest victims is short.
 
 **Ransomware victim alerts.** Rules match country, industry and group. Each hour the last week of victims is checked again, because countries and industries are often filled in later. `victim_notices` remembers who was told about which victim. A victim already found by one of the person's indicators is not reported twice.
 

@@ -20,7 +20,7 @@ def versioned(db):
     with engine.begin() as c:
         c.exec_driver_sql("DROP TABLE IF EXISTS alembic_version")
         c.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
-        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0003')")
+        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0004')")
     yield db
     db.close()
     with engine.begin() as c:
@@ -87,7 +87,7 @@ def test_update_from_first_version_keeps_data(url, tmp_path):
         pytest.skip("no server database")
     else:
         Base.metadata.drop_all(engine)
-    script = """
+    script = '''
 import sys
 from alembic import command
 from alembic.config import Config
@@ -101,18 +101,22 @@ with engine.begin() as c:
               "INSERT INTO products (id,user_id,vendor,name,version,cpe,context,active,created_at) VALUES (1,1,'f5','nginx','1','','',true,'2026-01-01')",
               "INSERT INTO cves (id,summary,severity,vector,published,modified,kev,\\"references\\") VALUES ('CVE-1','s','high','','2026-01-01','2026-01-01',false,'[]')",
               "INSERT INTO cve_products (id,cve_id,product_id,matched_on,status,seen_severity,seen_kev,created_at) VALUES (1,'CVE-1',1,'m','ignored','high',false,'2026-01-01')",
+              """INSERT INTO ransom_groups (name,altname,description,yara,notes) VALUES ('akira','','d','[{"filename":"a.yar","content":"rule a"}]','null')""",
+              "INSERT INTO ransom_groups (name,altname,description) VALUES ('play','','')",
               "INSERT INTO job_runs (name,requested,message) VALUES ('cve',false,'')"]:
         c.execute(text(q))
 manage.migrate(None); manage.migrate(None)
 from app.db import SessionLocal
-from app.models import CVEProduct, JobRun, Product, User
+from app.models import CVEProduct, JobRun, Product, RansomFile, RansomGroup, User
 from app.services.alerts import preferences
 with SessionLocal() as db:
     x, p = db.query(CVEProduct).one(), db.query(Product).one()
     assert (x.status, x.confidence, x.current, x.reviewed) == ("ignored", "possible", True, False)
+    f = db.query(RansomFile).one()
+    assert (f.group_name, f.kind, f.name, f.content) == ("akira", "yara", "a.yar", "rule a") and db.get(RansomGroup, "akira").description == "d"
     assert preferences(db.query(User).one())["cve"] == {"app": "low", "email": "low"}
     assert (p.importance, p.osv, p.purl) == ("normal", {}, "") and db.query(JobRun).one().requested
-"""
+'''
     r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode == 0, r.stderr[-1500:]
     if url == "sqlite":

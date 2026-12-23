@@ -167,9 +167,23 @@ class RansomGroup(Base):
     victims_count: Mapped[int | None]
     first_seen: Mapped[datetime | None] = mapped_column(UTCDateTime)
     last_seen: Mapped[datetime | None] = mapped_column(UTCDateTime)
-    yara: Mapped[list | None] = mapped_column(JSON)  # [{filename, content}]
-    notes: Mapped[list | None] = mapped_column(JSON)  # [{name, content}]
-    detail_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # {sites: [{url, title, kind, up}], tactics: [{name, techniques: [{id, name, details}]}], tools: {kind: [name]}, cves: [id]}
+    profile: Mapped[dict] = mapped_column(JSON, default=dict)
+    detail_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # rules, notes and IoCs last fetched
+    detail_pro: Mapped[bool] = mapped_column(default=False)  # fetched with an API key, so notes and IoCs were included
+    wanted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # someone is looking at it: fetch it next
+
+
+class RansomFile(Base):
+    """A YARA rule file or a ransom note."""
+    __tablename__ = "ransom_files"
+    __table_args__ = (UniqueConstraint("group_name", "kind", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_name: Mapped[str] = mapped_column(String(120), index=True)
+    kind: Mapped[str] = mapped_column(String(10), index=True)  # yara | note
+    name: Mapped[str] = mapped_column(String(200))
+    content: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
 
 class RansomVictim(Base):

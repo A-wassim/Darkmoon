@@ -1,15 +1,20 @@
+import csv
+import io
+import re
 from datetime import timedelta
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db, now
-from ..models import IoC, RansomGroup, RansomVictim, User, VictimRule
+from ..models import CVE, CVEProduct, IoC, Product, RansomFile, RansomGroup, RansomVictim, User, VictimRule
 from ..security import audit, current_user, get_setting
-from ..services.ransomware import refresh_group
+from ..services.groups import activity, fetch_group
+from ..services.ransomware import Api
 from .common import Page, dump, owned, paginate
 
 router = APIRouter(prefix="/api/ransom")
@@ -85,14 +90,24 @@ def delete_rule(id_: int, user: User = Depends(current_user), db: Session = Depe
     return {"ok": True}
 
 
+@router.get("/dashboard")
+def dashboard(days: Literal["30", "90", "365"] = "30", group: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return activity(db, int(days), group.lower())
+
+
 @router.get("/groups")
-def groups(page: int = Page, q: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
-    counts = (select(RansomVictim.group_name, func.count().label("n")).group_by(RansomVictim.group_name).subquery())
-    stmt = select(RansomGroup, counts.c.n).outerjoin(counts, counts.c.group_name == RansomGroup.name)
+def groups(page: int = Page, q: str = "", sort: Literal["active", "victims", "name"] = "active", files: Literal["", "yara", "note"] = "",
+           user: User = Depends(current_user), db: Session = Depends(get_db)):
+    recent = func.sum(case((RansomVictim.discovered >= now() - timedelta(days=30), 1), else_=0))
+    counts = (select(RansomVictim.group_name, func.count().label("n"), recent.label("recent")).group_by(RansomVictim.group_name).subquery())
+    stmt = select(RansomGroup, counts.c.n, counts.c.recent).outerjoin(counts, counts.c.group_name == RansomGroup.name)
     if q:
         stmt = stmt.where(func.lower(RansomGroup.name + " " + RansomGroup.altname).contains(q.lower(), autoescape=True))
-    stmt = stmt.order_by(func.coalesce(counts.c.n, 0).desc(), RansomGroup.name)
-    return paginate(db, stmt, page, lambda g, n: dump(g, "yara", "notes", "description") | {"tracked_victims": n or 0})
+    if files:
+        stmt = stmt.where(RansomGroup.name.in_(select(RansomFile.group_name).where(RansomFile.kind == files)))
+    order = {"active": [func.coalesce(counts.c.recent, 0).desc()], "victims": [func.coalesce(counts.c.n, 0).desc()], "name": []}[sort]
+    return paginate(db, stmt.order_by(*order, RansomGroup.name), page,
+                    lambda g, n, last30: dump(g, "profile", "description") | {"tracked_victims": n or 0, "recent_victims": last30 or 0})
 
 
 def _group(db: Session, name: str) -> RansomGroup:
@@ -102,33 +117,84 @@ def _group(db: Session, name: str) -> RansomGroup:
     return g
 
 
-def _detail(db: Session, g: RansomGroup) -> dict:
+def _detail(db: Session, g: RansomGroup, user: User) -> dict:
     n = db.scalar(select(func.count()).select_from(RansomVictim).where(RansomVictim.group_name == g.name))
     iocs = db.scalar(select(func.count()).select_from(IoC).where(IoC.group_name == g.name))
-    return dump(g) | {"tracked_victims": n, "ioc_count": iocs, "pro": bool(get_setting(db, "ransomware_live_key"))}
+    files = db.scalars(select(RansomFile).where(RansomFile.group_name == g.name).order_by(RansomFile.name)).all()
+    ids = (g.profile or {}).get("cves", [])
+    stored = set(db.scalars(select(CVE.id).where(CVE.id.in_(ids))))
+    mine: dict[str, list[str]] = {}
+    for cve_id, vendor, name in db.execute(select(CVEProduct.cve_id, Product.vendor, Product.name).join(Product).where(
+            CVEProduct.cve_id.in_(ids), CVEProduct.status == "open", Product.user_id == user.id)):
+        mine.setdefault(cve_id, []).append(f"{vendor} {name}".strip())
+    pro = bool(get_setting(db, "ransomware_live_key"))
+    old = g.detail_at is None or g.detail_at < now() - timedelta(days=7) or (pro and not g.detail_pro)
+    return dump(g) | {"tracked_victims": n, "ioc_count": iocs, "pro": pro, "outdated": old,
+                      "cves": [{"id": i, "stored": i in stored, "products": mine.get(i, [])} for i in ids],
+                      "yara": [dump(f) for f in files if f.kind == "yara"], "notes": [dump(f) for f in files if f.kind == "note"]}
 
 
 @router.get("/groups/{name}")
 def group(name: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return _detail(db, _group(db, name))
+    return _detail(db, _group(db, name), user)
 
 
 @router.post("/groups/{name}/refresh")
 def refresh(name: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Notes, YARA rules and IoCs are fetched on demand and kept for a day."""
+    """With a key the details are fetched right away. The free API is too slow for that, so the worker does it next."""
     g = _group(db, name)
-    if g.detail_at is None or g.detail_at < now() - timedelta(days=1):
-        try:
-            refresh_group(db, g)
-        except Exception as e:
-            db.rollback()
-            raise HTTPException(502, f"Could not fetch group details: {e}") from e
-    return _detail(db, g)
+    key = get_setting(db, "ransomware_live_key")
+    if _detail(db, g, user)["outdated"]:
+        if key:
+            try:
+                with Api(key) as api:
+                    fetch_group(db, g, api)
+            except Exception as e:
+                db.rollback()
+                raise HTTPException(502, f"Could not fetch group details: {e}") from e
+        elif g.wanted_at is None:
+            g.wanted_at = now()
+            db.commit()
+    return _detail(db, g, user)
 
 
-@router.get("/iocs")
-def iocs(page: int = Page, type: str = "", group: str = "", q: str = "",
-         user: User = Depends(current_user), db: Session = Depends(get_db)):
+@router.get("/files")
+def files(page: int = Page, kind: Literal["yara", "note"] = "yara", group: str = "", q: str = "",
+          user: User = Depends(current_user), db: Session = Depends(get_db)):
+    stmt = select(RansomFile).where(RansomFile.kind == kind)
+    if group:
+        stmt = stmt.where(RansomFile.group_name == group.lower())
+    if q:
+        stmt = stmt.where(or_(*(func.lower(c).contains(q.lower(), autoescape=True)
+                                for c in (RansomFile.name, RansomFile.group_name, RansomFile.content))))
+    out = paginate(db, stmt.order_by(RansomFile.group_name, RansomFile.name), page, lambda f: dump(f, "content") | {"length": len(f.content)})
+    return out | {"pro": bool(get_setting(db, "ransomware_live_key"))}
+
+
+def _file(db: Session, id_: int) -> RansomFile:
+    f = db.get(RansomFile, id_)
+    if not f:
+        raise HTTPException(404, "Not found")
+    return f
+
+
+@router.get("/files/{id_}")
+def file(id_: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return dump(_file(db, id_))
+
+
+def _download(content: str, name: str, mime: str) -> Response:
+    return Response(content, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{re.sub(r"[^A-Za-z0-9._-]+", "_", name)}"'})
+
+
+@router.get("/files/{id_}/download")
+def download(id_: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    f = _file(db, id_)
+    name = f.name if "." in f.name else f.name + (".yar" if f.kind == "yara" else ".txt")
+    return _download(f.content, f"{f.group_name}-{name}", "text/plain; charset=utf-8")
+
+
+def _iocs(type: str, group: str, q: str):
     stmt = select(IoC)
     if type:
         stmt = stmt.where(IoC.type == type)
@@ -136,7 +202,26 @@ def iocs(page: int = Page, type: str = "", group: str = "", q: str = "",
         stmt = stmt.where(IoC.group_name == group.lower())
     if q:
         stmt = stmt.where(func.lower(IoC.value).contains(q.lower(), autoescape=True))
-    return paginate(db, stmt.order_by(IoC.id.desc()), page, dump)
+    return stmt.order_by(IoC.id.desc())
+
+
+@router.get("/iocs")
+def iocs(page: int = Page, type: str = "", group: str = "", q: str = "",
+         user: User = Depends(current_user), db: Session = Depends(get_db)):
+    kinds = list(db.scalars(select(IoC.type).distinct().order_by(IoC.type)))
+    return paginate(db, _iocs(type, group, q), page, dump) | {"types": kinds}
+
+
+@router.get("/iocs.csv")
+def iocs_csv(type: str = "", group: str = "", q: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["type", "value", "group", "source", "confidence", "added"])
+    for i in db.scalars(_iocs(type, group, q)):
+        # A leading quote stops spreadsheets from running a value as a formula.
+        value = "'" + i.value if i.value[:1] in "=+-@\t\r" else i.value
+        w.writerow([i.type, value, i.group_name, i.source, i.confidence, i.created_at.date().isoformat()])
+    return _download(out.getvalue(), "iocs.csv", "text/csv; charset=utf-8")
 
 
 def victims_per_day(db: Session, days: int = 30) -> list[dict]:

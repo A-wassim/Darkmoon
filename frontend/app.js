@@ -1,5 +1,5 @@
 import {
-  act, api, confirmDialog, date, dayChart, dialog, external, field, formDialog, h, label, listing, percent, query,
+  act, api, barList, columnChart, confirmDialog, date, dialog, external, field, formDialog, h, label, listing, percent, query,
   readForm, severity, table, time, toast,
 } from './ui.js';
 
@@ -39,7 +39,7 @@ async function dashboard() {
           h('div', { class: 'row' }, h('a', { href: `#/findings/${f.id}` }, f.title), severity(f.severity)),
           h('span', { class: 'muted small' }, `${f.indicator}, ${f.source}, ${time(f.seen_at)}`))))
           : h('p', { class: 'muted' }, d.indicators ? 'No findings waiting for review.' : ['No indicators yet. ', h('a', { href: '#/indicators' }, 'Add an indicator')]))),
-    h('section', { class: 'panel' }, h('h2', {}, 'New ransomware victims per day'), dayChart(d.victims_per_day)),
+    h('section', { class: 'panel' }, h('h2', {}, 'New ransomware victims per day'), columnChart(d.victims_per_day, 'New ransomware victims per day, last 30 days')),
   ];
 }
 
@@ -290,6 +290,7 @@ async function showCve(id, done) {
   c.history.length ? h('details', {}, h('summary', {}, `Decision history (${c.history.length})`), table([
     ['When', x => time(x.at), 'nowrap'], ['Product', x => x.product], ['Decision', x => ACTIONS[x.action] || x.action], ['Reason', x => x.note || '–', 'wrap'], ['By', x => (x.actor === 'system' ? 'Automatic' : x.actor), 'wrap'],
   ], c.history)) : null,
+  c.groups.length ? h('p', {}, h('b', {}, 'Linked to ransomware groups: '), c.groups.map((g, i) => [i ? ', ' : '', h('a', { href: `#/groups/${encodeURIComponent(g)}` }, g)])) : null,
   c.affected.length ? h('details', {}, h('summary', {}, `Affected products (${c.affected.length}${c.affected.length === 200 ? '+' : ''})`),
     table([['Vendor', a => a.vendor], ['Product', a => a.product], ['Versions', range], ['Only on', a => a.needs.split(',').map(n => (n && NEEDS[n]) || n).join(', ') || '–']], c.affected)) : null,
   c.references.length ? h('details', {}, h('summary', {}, `References (${c.references.length})`),
@@ -332,6 +333,57 @@ async function vulns(params, id) {
 }
 
 // --- ransomware ---
+const KEY_HELP = () => (me.role === 'admin'
+  ? h('p', {}, 'Add a free key to get them: request one at ', external('https://www.ransomware.live/my'), ' and enter it under ', h('a', { href: '#/settings' }, 'Settings'), '.')
+  : h('p', {}, 'They need a Ransomware.live key. Please ask your administrator to add one.'));
+
+function change(d) {
+  if (d.before === null) return null;
+  if (!d.before) return 'none in the period before';
+  const p = Math.round((d.total - d.before) / d.before * 100);
+  return p ? `${Math.abs(p)}% ${p > 0 ? 'more' : 'fewer'} than the ${d.days} days before` : `the same as the ${d.days} days before`;
+}
+const unknown = t => t.unknown > 0 && h('p', { class: 'small muted' }, `Not known for ${t.unknown.toLocaleString()} more.`);
+
+async function ransomware(params) {
+  const days = ['30', '90', '365'].includes(params.days) ? params.days : '30';
+  const d = await api('/ransom/dashboard' + query({ days }));
+  const link = key => v => `#/victims${query({ [key]: v, days })}`;
+  const period = h('select', { 'aria-label': 'Period', onchange: e => go(`#/ransomware?days=${e.target.value}`) },
+    [['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 12 months']].map(([v, t]) => h('option', { value: v }, t)));
+  period.value = days;
+  const panel = (title, t, key, text) => h('section', { class: 'panel' }, h('h2', {}, title),
+    t.items.length ? barList(t.items, key === 'group' ? v => `#/groups/${encodeURIComponent(v)}` : link(key), text) : h('p', { class: 'muted' }, 'No data yet.'), unknown(t));
+  return [head('Ransomware overview', period),
+    d.loading && h('div', { class: 'panel notice' }, 'Older months are still being collected, one a minute at most, so these figures are not complete yet.'),
+    h('section', { class: 'panel' }, h('div', { class: 'row figure' }, h('b', { class: 'num' }, d.total.toLocaleString()),
+      h('span', {}, 'new victims', change(d) && h('span', { class: 'muted' }, `, ${change(d)}`), h('span', { class: 'muted' }, `, by ${d.active_groups} groups`))),
+    columnChart(d.series, `New ransomware victims, last ${days} days`, d.step)),
+    h('div', { class: 'cols three' }, panel('Most active groups', d.groups, 'group'), panel('Most affected countries', d.countries, 'country', country), panel('Most affected industries', d.industries, 'industry')),
+    h('p', { class: 'small muted' }, 'Data from ', external('https://www.ransomware.live'), '. These are claims made by the groups. Victims who paid or were not published are missing.')];
+}
+
+function showFile(f) {
+  const d = dialog(f.name, h('div', {}, h('p', { class: 'small muted' }, `${f.group_name}, fetched ${date(f.fetched_at)}`), h('pre', { class: 'tall' }, f.content)), {
+    wide: true, actions: [button('Copy', async () => { await navigator.clipboard.writeText(f.content); toast('Copied'); }),
+      h('a', { class: 'button', href: `/api/ransom/files/${f.id}/download` }, 'Download'), h('button', { onclick: () => d.close() }, 'Close')],
+  });
+}
+
+const library = (kind, title, lead, empty) => async params => {
+  const first = await api('/ransom/files' + query({ kind }));
+  return [head(title), h('p', { class: 'lead' }, lead),
+    !first.pro && kind === 'note' ? h('div', { class: 'panel notice' }, h('b', {}, 'Ransom notes are not available without a key.'), KEY_HELP()) : null,
+    (first.pro || kind === 'yara') && listing('/ransom/files', [{ name: 'q', label: 'Search names and text' }], [
+      ['Group', f => h('a', { href: `#/groups/${encodeURIComponent(f.group_name)}` }, f.group_name)], ['File', f => h('b', { class: 'wrap' }, f.name)],
+      ['Size', f => `${Math.max(1, Math.round(f.length / 1024))} KB`, 'num'], ['Fetched', f => date(f.fetched_at), 'nowrap'],
+    ], { initial: { kind, ...params }, empty, onclick: f => api(`/ransom/files/${f.id}`).then(showFile, e => toast(e.message)) }).el].filter(Boolean);
+};
+const yara = library('yara', 'YARA rules', 'Patterns that help security tools recognise a group\'s malware. Download one and load it into a scanner that supports YARA.',
+  'None collected yet. The worker fetches them group by group, the most active first.');
+const notes = library('note', 'Ransom notes', 'The messages groups leave behind. Useful to tell which group is behind an attack: search for a phrase from the note you found.',
+  'None collected yet. The worker fetches them group by group, the most active first.');
+
 async function showVictim(id) {
   const v = await api(`/ransom/victims/${id}`);
   const d = dialog(v.victim, h('div', {}, facts([
@@ -363,56 +415,80 @@ async function victims(params, id) {
       { name: 'q', label: 'Victim, group or industry' },
       { name: 'country', label: 'Country', options: [['', 'All countries'], ...filters.countries.map(c => [c, country(c)]).sort((a, b) => a[1].localeCompare(b[1]))] },
       { name: 'industry', label: 'Industry', options: [['', 'All industries'], ...filters.industries.map(x => [x, x])] },
-      { name: 'days', label: 'Period', options: [['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']] },
+      { name: 'days', label: 'Period', options: [['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 12 months']] },
     ], victimColumns, { initial: params, onload: state => Object.assign(now, state), onclick: v => showVictim(v.id).catch(e => toast(e.message)), empty: 'No victims match.' }).el,
     h('p', { class: 'small muted' }, 'Data from ', external('https://www.ransomware.live'), '. Listings are claims by criminals and may be false.')];
 }
 
 async function groups(params) {
-  return [head('Ransomware groups'), listing('/ransom/groups', [{ name: 'q', label: 'Search groups' }], [
+  return [head('Ransomware groups'), listing('/ransom/groups', [{ name: 'q', label: 'Search groups' },
+    { name: 'files', label: 'Has', options: [['', 'All groups'], ['yara', 'With YARA rules'], ['note', 'With ransom notes']] },
+    { name: 'sort', label: 'Sort by', options: [['active', 'Most active now'], ['victims', 'Most victims'], ['name', 'Name']] }], [
     ['Group', g => [h('b', {}, g.name), g.altname && h('div', { class: 'small muted' }, g.altname)]],
-    ['Victims stored here', g => g.tracked_victims, 'num'], ['First seen', g => date(g.first_seen)], ['Last active', g => date(g.last_seen)],
-  ], { initial: params, onclick: g => go(`#/groups/${encodeURIComponent(g.name)}`) }).el];
+    ['Last 30 days', g => g.recent_victims, 'num'], ['Victims stored here', g => g.tracked_victims, 'num'],
+    ['First seen', g => date(g.first_seen)], ['Last active', g => date(g.last_seen)],
+  ], { initial: { sort: 'active', ...params }, onclick: g => go(`#/groups/${encodeURIComponent(g.name)}`) }).el];
 }
 
 const iocColumns = [
-  ['Type', i => i.type], ['Value', i => h('code', { class: 'wrap' }, i.value)], ['Group', i => i.group_name], ['Source', i => i.source], ['Confidence', i => i.confidence, 'num'],
+  ['Type', i => i.type], ['Value', i => h('code', { class: 'wrap' }, i.value.replace(/^http/i, 'hxxp').replace(/\.onion/i, '[.]onion'))],
+  ['Group', i => h('a', { href: `#/groups/${encodeURIComponent(i.group_name)}` }, i.group_name)], ['Source', i => i.source], ['Confidence', i => i.confidence, 'num'],
   ['', i => button('Copy', async () => { await navigator.clipboard.writeText(i.value); toast('Copied'); })],
 ];
 
 async function group(_, name) {
   const path = `/ransom/groups/${encodeURIComponent(name)}`;
-  const extra = h('div', {}), about = h('p', { class: 'prose' });
+  const body = h('div', {}), status = h('div', {});
   const fill = g => {
-    about.textContent = g.description || 'No description available.';
-    const needKey = !g.pro && h('p', { class: 'muted' }, 'Ransom notes and indicators of compromise need a Ransomware.live API key (Admin → Settings).');
-    extra.replaceChildren(...[
-      g.ioc_count ? [h('h3', {}, 'Indicators of compromise'), listing('/ransom/iocs', [], iocColumns, { initial: { group: g.name } }).el] : [],
-      g.notes?.length ? [h('h3', {}, 'Ransom notes'), g.notes.map(n => h('details', {}, h('summary', {}, n.name), h('pre', {}, n.content)))] : [],
-      g.yara?.length ? [h('h3', {}, 'YARA rules'), g.yara.map(y => h('details', {}, h('summary', {}, y.filename), h('pre', {}, y.content)))] : [],
-      needKey || [],
-    ].flat(3));
+    const p = g.profile || {}, hits = g.cves.filter(c => c.products.length);
+    const fold = (title, content, open) => h('details', { class: 'fold', open }, h('summary', {}, title), content);
+    const files = rows => h('ul', { class: 'list' }, rows.map(f => h('li', { class: 'row' }, h('b', { class: 'wrap' }, f.name),
+      h('button', { onclick: () => showFile(f) }, 'View'), h('a', { class: 'button', href: `/api/ransom/files/${f.id}/download` }, 'Download'))));
+    body.replaceChildren(...[
+      hits.length && h('div', { class: 'panel notice' }, h('b', {}, 'CVEs linked to this group are open on your products: '),
+        hits.map((c, i) => [i ? ', ' : '', h('a', { href: `#/cve/${c.id}` }, c.id), ` (${c.products.join(', ')})`])),
+      h('section', { class: 'panel' }, facts([['Also known as', g.altname], ['First seen', date(g.first_seen)], ['Last active', date(g.last_seen)],
+        ['Victims', `${g.tracked_victims} stored here` + (g.victims_count ? `, ${g.victims_count} in total` : '')]]),
+      h('p', { class: 'prose' }, g.description || 'No description available.')),
+      h('section', { class: 'panel' }, h('h2', {}, 'How it works'),
+        g.cves.length > 0 && fold(`CVEs linked to this group (${g.cves.length})`, h('div', { class: 'row' }, g.cves.map(c => (c.stored ? h('a', { href: `#/cve/${c.id}` }, c.id) : external(`https://nvd.nist.gov/vuln/detail/${c.id}`)))), true),
+        p.tactics && fold(`Techniques (${p.tactics.reduce((n, t) => n + t.techniques.length, 0)})`, p.tactics.map(t => [h('h3', {}, t.name), h('ul', { class: 'list' }, t.techniques.map(x =>
+          h('li', {}, h('b', {}, x.name), h('span', { class: 'muted small' }, ` ${x.id}`), x.details && h('div', { class: 'small' }, x.details))))])),
+        p.tools && fold('Tools', facts(Object.entries(p.tools).map(([k, v]) => [k, v.join(', ')]))),
+        p.sites && fold(`Websites (${p.sites.length})`, table([['Address', x => h('span', { class: 'wrap' }, h('code', {}, x.url.replace(/^http/i, 'hxxp').replace(/\.(?=[^.]*$)/, '[.]')))], ['Title', x => x.title || '–', 'wrap'],
+          ['Use', x => ({ DLS: 'Leak site', Chat: 'Negotiation chat' }[x.kind] || x.kind || '–')], ['Online', x => (x.up ? 'Yes' : 'No')]], p.sites)),
+        g.yara.length > 0 && fold(`YARA rules (${g.yara.length})`, files(g.yara)), g.notes.length > 0 && fold(`Ransom notes (${g.notes.length})`, files(g.notes)),
+        g.ioc_count > 0 && fold(`Indicators of compromise (${g.ioc_count})`, listing('/ransom/iocs', [], iocColumns, { initial: { group: g.name } }).el),
+        !g.pro && h('div', { class: 'small muted' }, h('p', {}, 'Ransom notes and most indicators of compromise are not included without a key.'), KEY_HELP())),
+    ].flat(3).filter(Boolean));
   };
-  const g = await api(path);
+  let g = await api(path);
+  const figures = await api('/ransom/dashboard' + query({ days: 365, group: g.name }));
   fill(g);
-  if (!g.detail_at || Date.now() - new Date(g.detail_at) > 864e5) {
-    api(path + '/refresh', { method: 'POST' }).then(fill, e => toast(e.message));
-  }
+  const update = async () => {
+    g = await api(path + '/refresh', { method: 'POST' });
+    fill(g);
+    status.replaceChildren(g.outdated ? h('p', { class: 'muted small' }, 'YARA rules for this group are being fetched. The free service is slow, so this can take a minute or two.') : '');
+    // Look again while the page is open; the worker fetches it next.
+    if (g.outdated) setTimeout(() => { if (status.isConnected) update().catch(() => {}); }, 15000);
+  };
+  if (g.outdated) update().catch(e => toast(e.message));
   return [head(g.name, button('Alert me about new victims', async () => {
     await api('/ransom/rules', { method: 'POST', body: { group_name: g.name } });
     toast('Saved. You are told about new victims of this group.');
-  })),
-  h('section', { class: 'panel' }, facts([['Also known as', g.altname], ['First seen', date(g.first_seen)], ['Last active', date(g.last_seen)],
-    ['Victims', `${g.tracked_victims} stored here` + (g.victims_count ? `, ${g.victims_count} in total` : '')]]), about, extra),
+  })), status, body,
+  figures.total > 0 && h('section', { class: 'panel' }, h('h2', {}, 'Victims per week, last 12 months'), columnChart(figures.series, `Victims of ${g.name} per week`, figures.step)),
   h('h2', {}, 'Victims'), listing('/ransom/victims', [], victimColumns, { initial: { group: g.name }, onclick: v => showVictim(v.id).catch(e => toast(e.message)) }).el];
 }
 
 async function iocs(params) {
-  return [head('Indicators of compromise'),
-    h('p', { class: 'lead' }, 'Collected when you open a ransomware group. Needs a Ransomware.live API key.'),
-    listing('/ransom/iocs', [{ name: 'q', label: 'Search values' },
-      { name: 'type', label: 'Type', options: [['', 'All types'], ...['md5', 'sha1', 'sha256', 'ip', 'domain', 'url', 'email', 'btc'].map(t => [t, t])] }],
-    iocColumns, { initial: params, empty: 'No indicators of compromise stored.' }).el];
+  const { types } = await api('/ransom/iocs');
+  const now = { ...params };
+  const list = listing('/ransom/iocs', [{ name: 'q', label: 'Search values' },
+    { name: 'type', label: 'Type', options: [['', 'All types'], ...types.map(t => [t, t])] }],
+  iocColumns, { initial: params, onload: state => Object.assign(now, state), empty: 'None collected yet.' });
+  return [head('Indicators of compromise', button('Download as CSV', () => { location.href = '/api/ransom/iocs.csv' + query({ q: now.q, type: now.type, group: now.group }); })),
+    h('p', { class: 'lead' }, 'Technical traces of attacks, such as fingerprints of malware files. Give the list to a firewall or virus scanner to look for them. Without a Ransomware.live key only fingerprints written in YARA rules are found.'), list.el];
 }
 
 // --- alerts ---
@@ -518,7 +594,7 @@ async function settings() {
     ], plain, 'Save', save), h('p', {}), h('div', { class: 'row' },
       button('Send test email', async () => { const r = await api('/settings/test-email', { method: 'POST' }); toast(`Sent to ${r.sent_to}`); }))),
     h('section', { class: 'panel' }, h('h2', {}, 'Data sources'), inlineForm([
-      secret('ransomware_live_key', 'Ransomware.live API key', 'Adds ransom notes, IoCs and more victim detail. Free at ransomware.live/my'),
+      secret('ransomware_live_key', 'Ransomware.live API key', 'Adds ransom notes and IoCs, and is much faster. Free at ransomware.live/my. The service without a key is not meant for business use.'),
       secret('hibp_key', 'Have I Been Pwned API key', 'Needed to check email addresses. Watched addresses are sent to Have I Been Pwned.'),
     ], {}, 'Save', save), h('p', {}), h('div', { class: 'row' }, remove('ransomware_live_key'), remove('hibp_key'))),
     h('section', { class: 'panel' }, h('h2', {}, 'Retention'), inlineForm([
@@ -548,7 +624,7 @@ async function users() {
   ], await api('/users'))];
 }
 
-const JOBS = { cve: 'CVE data', older_cves: 'Older CVEs for packages', ransomware: 'Ransomware data', indicators: 'Indicator checks', email: 'Email', retention: 'Clean-up' };
+const JOBS = { cve: 'CVE data', older_cves: 'Older CVEs for packages', ransomware: 'Ransomware data', groups: 'Ransomware library', indicators: 'Indicator checks', email: 'Email', retention: 'Clean-up' };
 async function system() {
   const status = j => {
     if (j.requested) return h('span', { class: 'tag medium' }, 'Queued');
@@ -570,7 +646,8 @@ const NAV = [
   ['dashboard', 'Dashboard', dashboard], ['alerts', 'Alerts', alerts],
   ['', 'Dark web'], ['findings', 'Findings', findings], ['indicators', 'Indicators', indicators], ['sources', 'Sources', sources],
   ['', 'Software'], ['vulns', 'Vulnerabilities', vulns], ['products', 'Products', products],
-  ['', 'Ransomware'], ['victims', 'Victims', victims], ['groups', 'Groups', groups], ['iocs', 'IoCs', iocs],
+  ['', 'Ransomware'], ['ransomware', 'Overview', ransomware], ['victims', 'Victims', victims], ['groups', 'Groups', groups],
+  ['notes', 'Ransom notes', notes], ['yara', 'YARA rules', yara], ['iocs', 'IoCs', iocs],
   ['', 'Admin', null, true], ['settings', 'Settings', settings, true], ['users', 'Users', users, true], ['system', 'System', system, true],
 ];
 

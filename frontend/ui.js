@@ -174,33 +174,47 @@ function svg(tag, attrs, ...children) {
   return el;
 }
 
-export function dayChart(days) {
+// items: [{day, count}], one column each. step is the number of days per column.
+export function columnChart(items, title, step = 1) {
   const W = 1000, H = 190, left = 34, bottom = 22, top = 10;
-  const raw = Math.max(1, ...days.map(d => d.count));
+  const raw = Math.max(1, ...items.map(d => d.count));
   const mag = 10 ** Math.floor(Math.log10(raw));
   const max = Math.max(2, [1, 2, 4, 5, 10].map(m => m * mag).find(m => m >= raw));
-  const step = (W - left) / days.length, y = v => top + (H - top - bottom) * (1 - v / max);
+  const slot = (W - left) / items.length, y = v => top + (H - top - bottom) * (1 - v / max);
+  const gap = Math.min(6, slot * 0.25);
+  const day = (iso, plus = 0) => { const d = new Date(iso + 'T12:00'); d.setDate(d.getDate() + plus); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+  const name = d => (step === 1 ? day(d.day) : `${day(d.day)} to ${day(d.day, step - 1)}`);
   const box = h('div', { class: 'chartbox' });
   const tip = h('div', { class: 'tip', hidden: true });
-  const chart = svg('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'New ransomware victims per day, last 30 days' });
+  const chart = svg('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': title });
   for (const v of [0, max / 2, max]) {
     chart.append(svg('line', { x1: left, x2: W, y1: y(v), y2: y(v) }), svg('text', { x: left - 6, y: y(v) + 4, 'text-anchor': 'end' }, String(v)));
   }
-  days.forEach((d, i) => {
-    const x = left + i * step + 3, w = step - 6, yy = y(d.count), base = y(0), r = Math.min(4, base - yy);
-    const name = new Date(d.day + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const hit = svg('rect', { class: 'hit', x: left + i * step, y: top, width: step, height: H - top - bottom });
+  const every = Math.ceil(items.length / 7);
+  items.forEach((d, i) => {
+    const x = left + i * slot + gap / 2, w = slot - gap, yy = y(d.count), base = y(0), r = Math.min(4, base - yy, w / 2);
+    const hit = svg('rect', { class: 'hit', x: left + i * slot, y: top, width: slot, height: H - top - bottom });
     hit.addEventListener('mouseenter', () => {
-      tip.textContent = `${name}: ${d.count} ${d.count === 1 ? 'victim' : 'victims'}`;
-      tip.style.left = Math.min(93, Math.max(7, (x + w / 2) / W * 100)) + '%';
+      tip.textContent = `${name(d)}: ${d.count} ${d.count === 1 ? 'victim' : 'victims'}`;
+      tip.style.left = Math.min(90, Math.max(10, (x + w / 2) / W * 100)) + '%';
       tip.hidden = false;
     });
     hit.addEventListener('mouseleave', () => { tip.hidden = true; });
     chart.append(hit);
     if (d.count) chart.append(svg('path', { class: 'bar', 'pointer-events': 'none', d: `M${x} ${base}V${yy + r}q0 ${-r} ${r} ${-r}h${w - 2 * r}q${r} 0 ${r} ${r}V${base}z` }));
-    if (i % 7 === 0) chart.append(svg('text', { x: x + w / 2, y: H - 5, 'text-anchor': 'middle' }, name));
+    if (i % every === 0) chart.append(svg('text', { x: x + w / 2, y: H - 5, 'text-anchor': i ? 'middle' : 'start' }, day(d.day)));
   });
   box.append(chart, tip, h('details', {}, h('summary', {}, 'Show as table'),
-    table([['Day', d => date(d.day + 'T12:00')], ['Victims', d => d.count, 'num']], [...days].reverse())));
+    table([[step === 1 ? 'Day' : 'Week', name], ['Victims', d => d.count, 'num']], [...items].reverse())));
   return box;
+}
+
+// items: [{name, count}]. Each row is a link; the number is always written out.
+export function barList(items, href, text = x => x) {
+  const max = Math.max(1, ...items.map(i => i.count));
+  return h('ol', { class: 'bars' }, items.map(i => {
+    const bar = h('span', { class: 'fill' });
+    bar.style.width = `${i.count / max * 100}%`;
+    return h('li', {}, h('a', { href: href(i.name) }, h('span', { class: 'name' }, text(i.name)), h('span', { class: 'track' }, bar), h('span', { class: 'num' }, i.count.toLocaleString())));
+  }));
 }

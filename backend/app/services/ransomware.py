@@ -1,8 +1,8 @@
 """Ransomware.live sync. Uses the Pro API when a key is set, otherwise the public v2 API."""
 import hashlib
+import json
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
 
 import httpx
 from bs4 import BeautifulSoup
@@ -11,14 +11,14 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..db import now
-from ..models import Finding, Indicator, IoC, RansomGroup, RansomVictim, VictimNotice, VictimRule
+from ..models import Finding, Indicator, RansomGroup, RansomVictim, Setting, VictimNotice, VictimRule
 from ..security import get_setting
 from . import darkweb
 from .alerts import Item, raise_alerts
 
 PRO = "https://api-pro.ransomware.live"
 FREE = "https://api.ransomware.live/v2"
-MAX_NOTES = 10
+HISTORY_MONTHS = 12
 
 
 class Api:
@@ -111,6 +111,32 @@ def store_victims(db: Session, rows: list[dict]) -> int:
     return new
 
 
+_CVE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
+
+
+def _tidy(text: str) -> str:
+    """Technique texts copied from MITRE contain [links](https://...) and (Citation: ...) marks."""
+    return re.sub(r"\(Citation: [^)]*\)", "", re.sub(r"\[([^\]]+)\]\(https?://[^)]*\)", r"\1", _plain(text))).strip()
+
+
+def parse_profile(d: dict) -> dict:
+    """What is known about how a group works. Every part is optional in the source."""
+    def dicts(value):
+        return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+    sites = [{"url": _pick(x, "slug", "fqdn", "url"), "title": _pick(x, "title")[:200], "kind": _pick(x, "type"),
+              "up": bool(x.get("available"))} for x in dicts(d.get("locations"))]
+    tactics = [{"name": _pick(t, "tactic_name"), "techniques": [
+        {"id": _pick(x, "technique_id"), "name": _pick(x, "technique_name"), "details": _tidy(_pick(x, "technique_details"))[:500]}
+        for x in dicts(t.get("techniques"))]} for t in dicts(d.get("ttps"))]
+    tools: dict[str, list[str]] = {}
+    for block in dicts(d.get("tools")) or dicts([d.get("tools")]):
+        for kind, names in block.items():
+            if isinstance(names, list) and names:
+                tools[re.sub(r"(?<=[a-z])(?=[A-Z])", " ", kind)] = [str(n) for n in names]
+    cves = sorted({m.upper() for m in _CVE.findall(json.dumps([d.get("vulnerabilities"), d.get("ttps"), d.get("description")]))}, reverse=True)
+    return {k: v for k, v in (("sites", sites), ("tactics", tactics), ("tools", tools), ("cves", cves)) if v}
+
+
 def store_groups(db: Session, rows: list[dict]) -> None:
     span = {g: (a, b) for g, a, b in db.execute(select(
         RansomVictim.group_name, func.min(RansomVictim.discovered), func.max(RansomVictim.discovered))
@@ -125,6 +151,7 @@ def store_groups(db: Session, rows: list[dict]) -> None:
             db.add(g)
         g.altname = _pick(r, "altname")[:300] or g.altname or ""
         g.description = _plain(_pick(r, "description")) or g.description or ""
+        g.profile = parse_profile(r) or g.profile or {}
         if str(r.get("victims", "")).isdigit():
             g.victims_count = int(r["victims"])
         first, last = span.get(name, (None, None))
@@ -163,89 +190,50 @@ def notify_rules(db: Session) -> int:
     return total
 
 
+# --- victims, month by month ---
+def _month_key(y: int, m: int) -> str:
+    return f"ransom_month_{y}-{m:02}"
+
+
+def _months(today: datetime, count: int = HISTORY_MONTHS) -> list[tuple[int, int]]:
+    n = today.year * 12 + today.month - 1
+    return [((n - i) // 12, (n - i) % 12 + 1) for i in range(count)]
+
+
+def missing_months(db: Session) -> list[tuple[int, int]]:
+    done = set(db.scalars(select(Setting.key).where(Setting.key.startswith("ransom_month_"))))
+    return [ym for ym in _months(now()) if _month_key(*ym) not in done]
+
+
+def load_month(db: Session, api: Api, y: int, m: int) -> int:
+    data = api.get("/victims/", year=y, month=f"{m:02}") if api.pro else api.get(f"/victims/{y}/{m:02}", missing_ok=True)
+    new = store_victims(db, _rows(data, "victims"))
+    db.merge(Setting(key=_month_key(y, m), value=now().isoformat()))
+    db.commit()
+    return new
+
+
+def _forget_months_since(db: Session, last: datetime | None) -> None:
+    """The latest-victims list covers about a day. After a longer break, load the months in between again."""
+    if last and now() - last > timedelta(hours=20):
+        for y, m in _months(now()):
+            if (y, m) >= (last.year, last.month) and (row := db.get(Setting, _month_key(y, m))):
+                db.delete(row)
+        db.commit()
+
+
 def run(db: Session) -> str:
-    first = db.scalar(select(func.count()).select_from(RansomVictim)) == 0
-    today = now()
-    months = [(today.year, today.month)]
-    if first or today.day <= 2:
-        prev = today.replace(day=1) - timedelta(days=1)
-        months.append((prev.year, prev.month))
+    """Hourly: what is new. Older months are added in the background by groups.collect."""
+    row = db.get(Setting, "ransom_last_ok")
+    _forget_months_since(db, datetime.fromisoformat(row.value) if row else None)
     with Api(get_setting(db, "ransomware_live_key")) as api:
-        new = 0
         if api.pro:
-            for y, m in months:
-                new += store_victims(db, _rows(api.get("/victims/", year=y, month=f"{m:02}"), "victims"))
+            new = sum(load_month(db, api, y, m) for y, m in _months(now(), 2 if now().day <= 2 else 1))
         else:
-            if first:
-                for y, m in months:
-                    new += store_victims(db, _rows(api.get(f"/victims/{y}/{m:02}", missing_ok=True), "victims"))
-            new += store_victims(db, _rows(api.get("/recentvictims"), "victims"))
+            new = store_victims(db, _rows(api.get("/recentvictims"), "victims"))
         store_groups(db, _rows(api.get("/groups"), "groups"))
+    db.merge(Setting(key="ransom_last_ok", value=now().isoformat()))
+    db.commit()
     hits = darkweb.scan_index_for_all(db)
     told = notify_rules(db)
     return f"{new} new victims, {hits} matched an indicator, {told} matched a victim alert ({'Pro' if api.pro else 'free'} API)"
-
-
-# --- group detail, fetched when someone opens the group ---
-_IOC_PATTERNS = {
-    "url": re.compile(r"https?://[^\s\"'<>)\]]+", re.I),
-    "domain": re.compile(r"\b[a-z2-7]{56}\.onion\b", re.I),
-    "email": re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+"),
-    "btc": re.compile(r"\b(?:bc1[a-z0-9]{25,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b"),
-    "sha256": re.compile(r"\b[a-f0-9]{64}\b", re.I),
-}
-
-
-def iocs_from_text(text: str) -> set[tuple[str, str]]:
-    return {(kind, m.group().rstrip(".,;")) for kind, pat in _IOC_PATTERNS.items() for m in pat.finditer(text)}
-
-
-def _ioc_pairs(data) -> set[tuple[str, str]]:
-    """{'iocs': {'md5': [...], 'ip': [...]}}, with or without the wrapper."""
-    if isinstance(data, dict):
-        data = data.get("iocs", data)
-    out = set()
-    if isinstance(data, dict):
-        for kind, values in data.items():
-            for v in values if isinstance(values, list) else []:
-                v = _pick(v, "value", "ioc", "indicator") if isinstance(v, dict) else str(v)
-                if v:
-                    out.add((kind.lower()[:20], v[:1000]))
-    return out
-
-
-def refresh_group(db: Session, g: RansomGroup) -> None:
-    name = quote(g.name, safe="")
-    found: dict[tuple[str, str], tuple[str, int]] = {}
-    with Api(get_setting(db, "ransomware_live_key")) as api:
-        yara = api.get(f"/yara/{name}", missing_ok=True)
-        if isinstance(yara, str):  # the free API answers with the rule file itself
-            yara = [{"filename": f"{g.name}.yar", "content": yara}]
-        yara = _rows(yara, "rules", "yara")
-        g.yara = [{"filename": _pick(y, "filename", "name"), "content": _pick(y, "content", "rule")}
-                  for y in yara if isinstance(y, dict)]
-        if api.pro:
-            detail = api.get(f"/groups/{name}", missing_ok=True)
-            if isinstance(detail, dict):
-                detail = detail.get("group") if isinstance(detail.get("group"), dict) else detail
-                g.description = _plain(_pick(detail, "description")) or g.description
-                g.first_seen = _date(_pick(detail, "firstseen")) or g.first_seen
-                g.last_seen = _date(_pick(detail, "lastseen")) or g.last_seen
-            notes = []
-            listing = _rows(api.get(f"/ransomnotes/{name}", missing_ok=True), "ransomnotes", "notes")
-            for n in listing[:MAX_NOTES]:
-                note = _pick(n, "name", "filename", "note_name") if isinstance(n, dict) else str(n)
-                body = api.get(f"/ransomnotes/{name}/{quote(note, safe='')}", missing_ok=True)
-                if isinstance(body, dict):
-                    body = body.get("ransomnote") if isinstance(body.get("ransomnote"), dict) else body
-                    notes.append({"name": note, "content": _pick(body, "content")})
-            g.notes = notes
-            for n in notes:
-                found |= {pair: ("Ransom note", 60) for pair in iocs_from_text(n["content"])}
-            found |= {pair: ("Ransomware.live", 80) for pair in _ioc_pairs(api.get(f"/iocs/{name}", missing_ok=True))}
-    known = {(t, v) for t, v in db.execute(select(IoC.type, IoC.value).where(IoC.group_name == g.name))}
-    for (kind, value), (source, conf) in found.items():
-        if (kind, value[:1000]) not in known:
-            db.add(IoC(group_name=g.name, type=kind, value=value[:1000], source=source, confidence=conf))
-    g.detail_at = now()
-    db.commit()
