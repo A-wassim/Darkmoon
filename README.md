@@ -172,7 +172,8 @@ It starts with an empty database of its own and does not use the one from `run.s
 ## Limits
 
 - Indicators of compromise are collected automatically and can contain mistakes. Check the list before you block anything with it.
-- Not tested against the real service: Have I Been Pwned email lookup, Tor. Email was tested with a local mail server using encryption and a login, not yet with a provider such as Gmail.
+- Not tested against the real service: Have I Been Pwned email lookup. Email was tested with a local mail server using encryption and a login, not yet with a provider such as Gmail.
+- Watched pages are read one by one: links are not followed, and pages that need a login, a captcha or JavaScript cannot be monitored.
 - CVE data goes back to the start of last year, except for products with a PURL, whose older CVEs are fetched one by one.
 - There is no two-factor login. Keep the platform on your own machine or a trusted network.
 - Ahmia is not used, because its robots.txt forbids automated searches.
