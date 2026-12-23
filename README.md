@@ -43,7 +43,7 @@ After you update software, change its version under **Products**. CVEs that no l
 
 The overview shows who is attacking, where and in which industries. A group's page shows how it works and warns you when a CVE linked to it is open on one of your products.
 
-Without a key, Ransomware.live allows one request a minute. The last 12 months of victims therefore need about 12 minutes on the first start, and the YARA rules of all groups about 8 hours, the most active groups first. This continues where it stopped after a restart. Opening a group moves it to the front.
+Without a key, Ransomware.live allows one request a minute. The last 12 months of victims therefore need about 15 minutes on the first start, and the YARA rules of all groups about 8 hours, the most active groups first. This continues where it stopped after a restart. Opening a group moves it to the front.
 
 ### API keys
 

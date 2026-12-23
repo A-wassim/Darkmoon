@@ -91,6 +91,20 @@ def test_collection_order_and_pace(db, monkeypatch):
     assert groups.next_group(db, True) is not None  # a new key means everything is fetched again
 
 
+@pytest.mark.parametrize("status,text", [(400, "0 YARA files"), (500, "failed with HTTP 500")])
+def test_one_bad_group_does_not_block_the_rest(db, monkeypatch, status, text):
+    group(db, "2027 dataleaks", wanted_at=now())
+    group(db, "good")
+    for y, m in ransomware._months(now()):
+        db.add(Setting(key=ransomware._month_key(y, m), value="x"))
+    db.commit()
+    fake_api(monkeypatch, {"/v2/yara/2027 dataleaks": httpx.Response(status)})
+    for expected in (f"2027 dataleaks: {text}", "good: "):
+        monkeypatch.setattr(groups, "_next_collect", 0.0)
+        assert groups.collect(db).startswith(expected)
+    assert groups.next_group(db, False) is None
+
+
 def test_failure_backs_off(db, monkeypatch):
     group(db)
     fake_api(monkeypatch, {f"/v2/victims/{y}/{m:02}": httpx.Response(429) for y, m in ransomware._months(now())})

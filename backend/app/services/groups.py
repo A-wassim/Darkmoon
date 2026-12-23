@@ -8,6 +8,7 @@ import time
 from datetime import timedelta
 from urllib.parse import quote
 
+import httpx
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -140,7 +141,15 @@ def collect(db: Session) -> str | None:
                 y, m = months[0]
                 done.append(f"{y}-{m:02}: {load_month(db, api, y, m)} victims, {len(months) - 1} older months to go")
             if group is not None:
-                done.append(f"{group.name}: {fetch_group(db, group, api)}")
+                name = group.name
+                try:
+                    done.append(f"{name}: {fetch_group(db, group, api)}")
+                except httpx.HTTPStatusError as e:  # one broken group must not hold up all the others
+                    db.rollback()
+                    group = db.get(RansomGroup, name)
+                    group.detail_at, group.wanted_at = now() - REFRESH + timedelta(days=1), None
+                    db.commit()
+                    done.append(f"{name}: failed with HTTP {e.response.status_code}, next try tomorrow")
                 done.append(f"{db.scalar(select(func.count()).select_from(RansomGroup).where(_waiting(api.pro)))} groups to go")
     except Exception:
         _next_collect = time.monotonic() + 300

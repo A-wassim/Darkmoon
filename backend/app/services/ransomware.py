@@ -18,7 +18,7 @@ from .alerts import Item, raise_alerts
 
 PRO = "https://api-pro.ransomware.live"
 FREE = "https://api.ransomware.live/v2"
-HISTORY_MONTHS = 12
+HISTORY_MONTHS = 13  # a full year back always touches 13 calendar months
 
 
 class Api:
@@ -35,7 +35,7 @@ class Api:
 
     def get(self, path: str, missing_ok: bool = False, **params):
         r = self.http.get(path, params=params)
-        if missing_ok and (r.status_code == 404 or r.is_redirect):  # the free API redirects unknown groups
+        if missing_ok and (r.status_code in (400, 404) or r.is_redirect):  # 400: it does not accept some of its own group names
             return None
         if r.status_code in (401, 403) and self.pro:
             raise RuntimeError("Ransomware.live rejected the API key")
