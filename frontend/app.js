@@ -329,7 +329,8 @@ async function vulns(params, id) {
     onclick: c => showCve(c.id, list.reload).catch(e => toast(e.message)), empty: 'No CVEs match.' });
   if (id) showCve(id, list.reload).catch(e => toast(e.message));
   return [head('Vulnerabilities', button('Look up a CVE', () => formDialog('Look up a CVE', [{ name: 'id', label: 'CVE number', placeholder: 'CVE-2026-12345', required: true }], {},
-    async v => { const c = await api(`/cves/${encodeURIComponent(v.id.trim())}`); showCve(c.id, list.reload); }))), bar, list.el];
+    async v => { const c = await api(`/cves/${encodeURIComponent(v.id.trim())}`); showCve(c.id, list.reload); }))), bar, list.el,
+    h('p', { class: 'small muted' }, 'This product uses the NVD API but is not endorsed or certified by the NVD.')];
 }
 
 // --- ransomware ---

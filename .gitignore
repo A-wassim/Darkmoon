@@ -4,3 +4,6 @@ __pycache__/
 data/
 backups/
 .env
+*.log
+.idea/
+.vscode/

@@ -1,6 +1,31 @@
 # Darkmoon CTI
 
-A self-hosted threat intelligence platform. It watches for your company in breach data and ransomware leak sites, matches new CVEs to the software you run, and alerts you in the app and by email.
+A self-hosted threat intelligence platform for small security teams. It watches for your organisation in breach data and ransomware leak sites, matches new CVEs to the software you run, and alerts you in the app and by email.
+
+> **Beta.** New software, tested but not independently audited. Run it on your own machine or a trusted network, not on the open internet.
+
+![Vulnerabilities ranked by priority](docs/images/vulnerabilities.png)
+
+| | |
+|---|---|
+| ![Dashboard](docs/images/dashboard.png) | ![CVE details](docs/images/cve.png) |
+
+*Screenshots use public CVE data and invented organisations.*
+
+## Features
+
+- **CVE monitoring:** NVD, EPSS and CISA KEV data matched to your products by vendor, version and platform. Confirmed and possible matches are kept apart, and every decision is recorded.
+- **Dark web and breach monitoring:** email addresses, domains, names and keywords, checked against Have I Been Pwned, ransomware leak sites and pages you choose, including `.onion` pages through Tor.
+- **Ransomware intelligence:** victims, trends, group profiles, YARA rules, ransom notes and indicators of compromise from Ransomware.live.
+- **Alerts:** in the app and by email, by topic and severity.
+- **Private:** one process pair and one database file on your own machine. Two roles, audit log, encrypted API keys, backup and restore.
+
+## Install
+
+```bash
+git clone https://github.com/YOUR-USERNAME/YOUR-REPOSITORY.git darkmoon
+cd darkmoon
+```
 
 ## Start
 
@@ -19,6 +44,17 @@ After that, start it with `./run.sh`. To use another port: `PORT=9000 ./run.sh`.
 Press `Ctrl+C` in the terminal where it runs and wait for "Stopped." It finishes running jobs first, for two minutes at most.
 
 Only one copy can run at a time. If the worker or the website crashes, the other one stops too and the terminal says so.
+
+## Update
+
+Stop the platform, then:
+
+```bash
+git pull
+./run.sh
+```
+
+If the database structure changed, a backup is made first.
 
 ## First steps
 
@@ -110,9 +146,26 @@ Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.
 | `TOR_PROXY` | `socks5h://127.0.0.1:9050` | Tor, needed only for `.onion` pages |
 | `SESSION_HOURS` | `12` | How long a login lasts |
 
-## Docker (not tested yet)
+## Docker
 
-`docker-compose.yml` describes a PostgreSQL setup behind HTTPS. It has never been run, so do not rely on it yet. It starts with its own empty database and does not use the one in `data/`.
+For a server, `docker-compose.yml` runs the platform with PostgreSQL behind HTTPS. This setup is newer and less tested than `run.sh`.
+
+```bash
+cp .env.example .env      # then set POSTGRES_PASSWORD and DOMAIN in it
+docker compose up -d --build
+docker compose exec api python -m app.manage create-admin you@example.com
+```
+
+| Task | Command |
+|---|---|
+| Stop | `docker compose down` (never add `-v`: that deletes all data) |
+| Logs | `docker compose logs -f` |
+| Include Tor for `.onion` pages | `docker compose --profile tor up -d` |
+| Back up the database | `docker compose exec -T db pg_dump -U cti -Fc cti > cti.dump` |
+| Back up the encryption key | `docker compose cp api:/data/secret.key .` |
+| Restore into a running, new installation | `docker compose stop api worker`, then `docker compose exec -T db pg_restore -U cti -d cti --clean --if-exists < cti.dump`, then `docker compose cp secret.key api:/data/secret.key` and `docker compose start api worker` |
+
+It starts with an empty database of its own and does not use the one from `run.sh`.
 
 ## Limits
 
@@ -123,3 +176,26 @@ Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.
 - Ahmia is not used, because its robots.txt forbids automated searches.
 
 How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+## Data sources and credits
+
+The platform contains no threat data. Each installation downloads its own from:
+
+| Source | Notes |
+|---|---|
+| [NVD](https://nvd.nist.gov/) | This product uses the NVD API but is not endorsed or certified by the NVD |
+| [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Known exploited vulnerabilities |
+| [EPSS](https://www.first.org/epss/) by FIRST | Exploit prediction scores |
+| [OSV](https://osv.dev/) | Vulnerabilities of software packages |
+| [Have I Been Pwned](https://haveibeenpwned.com/) | Breach data, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| [Ransomware.live](https://www.ransomware.live/) | Ransomware data, for internal use only: see the rules above |
+
+Their terms apply to you when you use the platform.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Run the tests before you open one. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## Licence
+
+[MIT](LICENSE)

@@ -30,6 +30,10 @@ services:
     # Only the proxy can reach this port, so its forwarded client address can be trusted.
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=* --no-server-header
     depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/healthz', timeout=5)"]
+      interval: 10s
+      start_period: 20s
 
   worker:
     <<: *app
@@ -42,7 +46,7 @@ services:
     ports: ["80:80", "443:443"]
     environment: { DOMAIN: "${DOMAIN:-localhost}" }
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data"]
-    depends_on: [api]
+    depends_on: { api: { condition: service_healthy } }
 
   # Only needed for .onion pages: docker compose --profile tor up -d
   tor:
