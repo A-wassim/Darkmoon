@@ -20,7 +20,7 @@ def versioned(db):
     with engine.begin() as c:
         c.exec_driver_sql("DROP TABLE IF EXISTS alembic_version")
         c.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
-        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0004')")
+        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0005')")
     yield db
     db.close()
     with engine.begin() as c:

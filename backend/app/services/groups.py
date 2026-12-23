@@ -6,7 +6,7 @@ the ones people are looking at and the most active first. A key is much faster a
 import re
 import time
 from datetime import timedelta
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from sqlalchemy import func, or_, select
@@ -38,8 +38,29 @@ def iocs_from_yara(text: str) -> set[tuple[str, str]]:
     return {(_HASH_KIND[len(h)], h.lower()) for h in _YARA_HASH.findall(text)}
 
 
+# Notes tell victims to install Tor or a chat program. Blocking those sites would hurt the wrong people.
+_HARMLESS = ("torproject.org", "tox.chat", "getsession.org", "simplex.chat", "signal.org", "bitcoin.org", "wikipedia.org", "coinbase.com",
+             "binance.com", "kraken.com", "coinmama.com", "paxful.com", "localbitcoins.com", "qtox.github.io")
+# Anyone can post here: only a link to something specific says anything.
+_SHARED = ("x.com", "twitter.com", "facebook.com", "linkedin.com", "youtube.com", "google.com", "bing.com", "duckduckgo.com",
+           "github.com", "t.me", "telegram.org", "mega.nz", "proton.me", "protonmail.com", "microsoft.com")
+
+
+def _is_harmless(url: str) -> bool:
+    try:
+        u = urlsplit(url)
+        host = (u.hostname or "").removeprefix("www.")
+    except ValueError:
+        return True
+
+    def within(names):
+        return any(host == n or host.endswith("." + n) for n in names)
+    return within(_HARMLESS) or (within(_SHARED) and u.path in ("", "/") and not u.query)
+
+
 def iocs_from_text(text: str) -> set[tuple[str, str]]:
-    return {(kind, m.group().rstrip(".,;")) for kind, pat in _IOC_PATTERNS.items() for m in pat.finditer(text)}
+    found = {(kind, m.group().rstrip(".,;")) for kind, pat in _IOC_PATTERNS.items() for m in pat.finditer(text)}
+    return {(kind, value) for kind, value in found if kind != "url" or not _is_harmless(value)}
 
 
 def _ioc_pairs(data) -> set[tuple[str, str]]:
@@ -98,7 +119,12 @@ def fetch_group(db: Session, g: RansomGroup, api: Api) -> str:
         for _, text in notes:
             found |= {pair: ("Ransom note", 60) for pair in iocs_from_text(text)}
         found |= {pair: ("Ransomware.live", 80) for pair in _ioc_pairs(api.get(f"/iocs/{name}", missing_ok=True))}
-    known = {(t, v) for t, v in db.execute(select(IoC.type, IoC.value).where(IoC.group_name == g.name))}
+    known = set()
+    for i in db.scalars(select(IoC).where(IoC.group_name == g.name)).all():
+        if i.source == "Ransom note" and api.pro and (i.type, i.value) not in found:
+            db.delete(i)  # no longer in any note, or recognised as harmless since
+        else:
+            known.add((i.type, i.value))
     for (kind, value), (source, conf) in found.items():
         if (kind, value[:1000]) not in known:
             db.add(IoC(group_name=g.name, type=kind, value=value[:1000], source=source, confidence=conf))

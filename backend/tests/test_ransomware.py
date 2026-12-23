@@ -36,6 +36,8 @@ RULE = f'rule a {{ meta: \n hash1 = "{HASH}"\n malpedia_hash = "42d0574f4405bd7d
 def test_details_with_a_key(db, monkeypatch):
     set_setting(db, "ransomware_live_key", "k")
     g = group(db)
+    db.add(IoC(group_name="akira", type="url", value="https://tox.chat/", source="Ransom note", confidence=60))
+    db.commit()
     seen = []
     fake_api(monkeypatch, {
         "/yara/akira": {"rules": [{"filename": "a.yar", "content": RULE}]},
@@ -51,6 +53,13 @@ def test_details_with_a_key(db, monkeypatch):
     assert g.profile["sites"][0]["up"] and g.profile["tactics"][0]["techniques"][0]["details"] == "Akira via CVE-2020-3259"
     assert {(i.type, i.source, i.value) for i in db.query(IoC)} == {
         ("email", "Ransom note", "x@evil.example"), ("md5", "Ransomware.live", "d41d8cd98f00b204e9800998ecf8427e"), ("sha256", "YARA rule", HASH)}
+
+
+def test_harmless_links_in_notes_are_no_iocs():
+    text = """Get https://www.torproject.org/download/ or https://tox.chat/download.html, see https://x.com/ and https://getsession.org https://simplex.chat/downloads/
+    then http://evil.example/pay https://t.me/evilgang https://nottorproject.org/a https://x.com.evil.example/ http://[bad"""
+    assert {v for k, v in groups.iocs_from_text(text) if k == "url"} == {
+        "http://evil.example/pay", "https://t.me/evilgang", "https://nottorproject.org/a", "https://x.com.evil.example/"}
 
 
 def test_details_without_a_key_and_removed_files(db, monkeypatch):

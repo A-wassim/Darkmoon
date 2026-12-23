@@ -116,7 +116,8 @@ Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.
 
 ## Limits
 
-- Not tested against the real service: Ransomware.live with a key, Have I Been Pwned email lookup, Tor. Email was tested with a local mail server using encryption and a login, not yet with a provider such as Gmail.
+- Indicators of compromise are collected automatically and can contain mistakes. Check the list before you block anything with it.
+- Not tested against the real service: Have I Been Pwned email lookup, Tor. Email was tested with a local mail server using encryption and a login, not yet with a provider such as Gmail.
 - CVE data goes back to the start of last year, except for products with a PURL, whose older CVEs are fetched one by one.
 - There is no two-factor login. Keep the platform on your own machine or a trusted network.
 - Ahmia is not used, because its robots.txt forbids automated searches.
