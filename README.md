@@ -1,15 +1,44 @@
 # Darkmoon CTI
 
-A self-hosted threat intelligence platform. It tells you which new vulnerabilities affect your software, whether your data has leaked, and what ransomware groups are doing.
+A self-hosted threat intelligence platform for individuals and small security teams. It answers three questions:
 
-![Vulnerabilities ranked by priority](docs/images/vulnerabilities.png)
+- **Is my software vulnerable?** New CVEs are matched to the products you use.
+- **Has my data leaked?** Your domains, emails and keywords are checked against breaches, leak sites and dark web pages.
+- **What are ransomware groups doing?** Victims, trends and group profiles in one place.
 
-## Features
+Everything runs on your own machine.
 
-- **Vulnerabilities:** matches CVEs to your products and ranks what to fix first (NVD, EPSS, CISA KEV)
-- **Dark web and breaches:** watches for your emails, domains and keywords, including on `.onion` pages
-- **Ransomware:** victims, group profiles, ransom notes, YARA rules and IoCs
-- **Alerts:** in the app and by email
+![Dashboard](docs/images/dashboard.png)
+
+## What it does
+
+### Vulnerabilities
+
+Add your products with their version, and Darkmoon compares them with NVD data every day. Each CVE gets a priority from 0 to 100, based on severity, real-world exploitation (CISA KEV), exploit likelihood (EPSS) and how important the product is to you.
+
+![CVEs ranked by priority](docs/images/vulnerabilities.png)
+
+Open a CVE to see why it matched and record a decision: affected, not affected, fixed or risk accepted. When you update a product's version, CVEs that no longer apply are closed automatically.
+
+![CVE details and decisions](docs/images/cve.png)
+
+### Dark web and breaches
+
+Add an email address, domain, username or keyword, and choose how often to check it. Darkmoon looks in ransomware leak sites, Have I Been Pwned and any public page you add, including `.onion` pages through Tor. The same hit is never reported twice.
+
+![Findings](docs/images/findings.png)
+
+### Ransomware
+
+See which groups are active and which countries and industries they target. Group profiles show their techniques, tools and linked CVEs, with a warning if one of those CVEs is open on your products. Ransom notes, YARA rules and IoCs can be searched and downloaded.
+
+![Ransomware overview](docs/images/ransomware.png)
+
+### Alerts
+
+Get alerts in the app and by email. Choose the topics and the minimum severity, and follow new ransomware victims by country, industry or group.
+
+*Screenshots use public CVE data and invented organisations.*
 
 ## Install
 
@@ -21,21 +50,31 @@ cd darkmoon
 ./run.sh you@example.com
 ```
 
-Open <http://localhost:8000> and sign in with the password shown in the terminal. Stop with `Ctrl+C`.
+Open <http://localhost:8000> and sign in with the password shown in the terminal. The first CVE import takes about a minute. Stop with `Ctrl+C`.
 
-For servers there is a [Docker setup](docs/USAGE.md#docker).
+For servers there is a [Docker setup](docs/USAGE.md#docker) with PostgreSQL and HTTPS.
+
+### Optional extras
+
+| Extra | Adds |
+|---|---|
+| [Ransomware.live key](https://www.ransomware.live/my) (free) | Ransom notes and most IoCs |
+| [Have I Been Pwned key](https://haveibeenpwned.com/API/Key) (paid) | Checking email addresses |
+| Tor (`sudo apt install tor`) | Watching `.onion` pages |
+| Email server | Alerts by email |
 
 ## Good to know
 
 - This is a **beta** without two-factor login. Run it on your own machine or a trusted network, not on the open internet.
-- API keys are optional. A free [Ransomware.live](https://www.ransomware.live/my) key adds ransom notes and IoCs. Its data is for internal use only and may not be republished.
-- `.onion` pages need Tor (`sudo apt install tor`).
+- Only monitor pages you are allowed to access. Darkmoon never logs in to sites and follows `robots.txt`.
+- Ransomware.live data is for internal use only and may not be republished.
 
-More: [Usage](docs/USAGE.md) · [Architecture](docs/ARCHITECTURE.md)
+**Built with** Python, FastAPI, SQLAlchemy, SQLite or PostgreSQL, and plain JavaScript.
+
+**Read more:** [Usage guide](docs/USAGE.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Credits
 
-Data from [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [EPSS](https://www.first.org/epss/), [OSV](https://osv.dev/), [Have I Been Pwned](https://haveibeenpwned.com/) and [Ransomware.live](https://www.ransomware.live/).
-This product uses the NVD API but is not endorsed or certified by the NVD.
+Data from [NVD](https://nvd.nist.gov/), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [EPSS](https://www.first.org/epss/), [OSV](https://osv.dev/), [Have I Been Pwned](https://haveibeenpwned.com/) and [Ransomware.live](https://www.ransomware.live/). This product uses the NVD API but is not endorsed or certified by the NVD.
 
-[MIT licence](LICENSE)
+Released under the [MIT licence](LICENSE).
