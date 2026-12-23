@@ -1,26 +1,30 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db, now
-from ..models import IoC, RansomGroup, RansomVictim, User
-from ..security import current_user, get_setting
+from ..models import IoC, RansomGroup, RansomVictim, User, VictimRule
+from ..security import audit, current_user, get_setting
 from ..services.ransomware import refresh_group
-from .common import Page, dump, paginate
+from .common import Page, dump, owned, paginate
 
 router = APIRouter(prefix="/api/ransom")
 
 
 @router.get("/victims")
-def victims(page: int = Page, group: str = "", country: str = "", days: int = 0, q: str = "",
+def victims(page: int = Page, group: str = "", country: str = "", industry: str = "", days: int = 0, q: str = "",
             user: User = Depends(current_user), db: Session = Depends(get_db)):
     stmt = select(RansomVictim)
     if group:
         stmt = stmt.where(RansomVictim.group_name == group.lower())
     if country:
         stmt = stmt.where(RansomVictim.country == country.upper())
+    if industry:
+        stmt = stmt.where(RansomVictim.industry == industry)
     if 0 < days <= 3650:
         stmt = stmt.where(RansomVictim.discovered >= now() - timedelta(days=days))
     if q:
@@ -35,6 +39,50 @@ def victim(id_: int, user: User = Depends(current_user), db: Session = Depends(g
     if not v:
         raise HTTPException(404, "Not found")
     return dump(v)
+
+
+@router.get("/filters")
+def filters(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Countries and industries that occur, most common first."""
+    def values(col):
+        return list(db.scalars(select(col).where(col != "").group_by(col).order_by(func.count().desc(), col)))
+    return {"countries": values(RansomVictim.country), "industries": values(RansomVictim.industry)}
+
+
+class RuleIn(BaseModel):
+    country: str = Field("", max_length=10)
+    industry: str = Field("", max_length=120)
+    group_name: str = Field("", max_length=120)
+
+
+@router.get("/rules")
+def rules(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return [dump(r, "after_id") for r in db.scalars(select(VictimRule).where(VictimRule.user_id == user.id).order_by(VictimRule.id))]
+
+
+@router.post("/rules", status_code=201)
+def add_rule(body: RuleIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rule = VictimRule(user_id=user.id, country=body.country.strip().upper(), industry=body.industry.strip(),
+                      group_name=body.group_name.strip().lower(), after_id=db.scalar(select(func.max(RansomVictim.id))) or 0)
+    if not (rule.country or rule.industry or rule.group_name):
+        raise HTTPException(422, "Choose at least a country, an industry or a group. All victims together would be about 60 alerts a day.")
+    db.add(rule)
+    audit(db, user.email, "victim_alert.add", ", ".join(x for x in (rule.country, rule.industry, rule.group_name) if x))
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        raise HTTPException(409, "You already have this alert") from e
+    return dump(rule, "after_id")
+
+
+@router.delete("/rules/{id_}")
+def delete_rule(id_: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rule = owned(db, VictimRule, id_, user)
+    audit(db, user.email, "victim_alert.delete", ", ".join(x for x in (rule.country, rule.industry, rule.group_name) if x))
+    db.delete(rule)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/groups")

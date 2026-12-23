@@ -13,12 +13,12 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 from bs4 import BeautifulSoup
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from .. import config
 from ..db import now
-from ..models import Finding, Indicator, RansomVictim, WatchedPage
+from ..models import Alert, Finding, Indicator, RansomVictim, WatchedPage
 from ..security import get_setting
 from .alerts import Item, raise_alerts
 
@@ -26,6 +26,7 @@ log = logging.getLogger("cti.darkweb")
 INTERVALS = {"hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekly": timedelta(days=7)}
 MAX_BYTES = 2_000_000
 MAX_HITS_PER_PAGE = 20
+LEAK_INDEX = "Ransomware leak sites"
 
 
 @dataclass
@@ -194,7 +195,7 @@ def scan_leak_index(db: Session, ind: Indicator) -> Iterable[Hit]:
             conf, text = 60, snippet(v.description, m, ind.value)
         else:
             continue
-        yield Hit("Ransomware leak sites", v.permalink, title, text, conf,
+        yield Hit(LEAK_INDEX, v.permalink, title, text, conf,
                   "medium" if ind.type == "group" else "critical" if conf == 90 else "high", v.ext_key)
 
 
@@ -229,11 +230,15 @@ def scan_hibp(ind: Indicator, key: str, http: httpx.Client) -> Iterable[Hit]:
 
 
 # --- recording ---
+def fingerprint(source: str, key: str) -> str:
+    return hashlib.sha256(f"{source}|{key}".encode()).hexdigest()
+
+
 def record(db: Session, ind: Indicator, hits: Iterable[Hit]) -> int:
     known = set(db.scalars(select(Finding.content_hash).where(Finding.indicator_id == ind.id)))
     items = []
     for h in hits:
-        digest = hashlib.sha256(f"{h.source}|{h.key}".encode()).hexdigest()
+        digest = fingerprint(h.source, h.key)
         if digest in known:
             continue
         known.add(digest)
@@ -302,5 +307,7 @@ def purge(db: Session) -> str:
         f.url = f.title = f.snippet = ""
         if f.status in ("new", "reviewed"):
             f.status = "expired"
+    # Alerts that only existed to be emailed are of no use once that is settled.
+    db.execute(delete(Alert).where(~Alert.in_app, Alert.email_status != "pending", Alert.created_at < now() - timedelta(days=days)))
     db.commit()
     return f"{len(old)} findings purged"

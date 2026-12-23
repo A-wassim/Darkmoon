@@ -24,7 +24,8 @@ Only one copy can run at a time. If the worker or the website crashes, the other
 
 1. **Products → Add product.** Pick a suggestion when one appears. Set your exact version and what it runs on: this is what makes matches accurate. If you are asked about other names, tick the ones you use.
 2. **Indicators → Add indicator.** Start with your company domain.
-3. **Settings** (admin): add the email server, then press **Send test email**. Alerts created before this are not emailed.
+3. **Settings** (admin): add the email server, then press **Send test email**. Gmail and many others need an *app password*, made in your account's security settings. Until email works, alerts wait up to 7 days and are then sent together.
+4. **Alerts → Choose what you get.** Pick what reaches you in the app and by email, and from what severity. Here you can also ask for new ransomware victims from your country or industry.
 
 ### Working with CVEs
 
@@ -101,7 +102,7 @@ Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.
 
 ## Limits
 
-- Not tested against the real service: Ransomware.live with a key, Have I Been Pwned email lookup, a real email server, Tor.
+- Not tested against the real service: Ransomware.live with a key, Have I Been Pwned email lookup, Tor. Email was tested with a local mail server using encryption and a login, not yet with a provider such as Gmail.
 - CVE data goes back to the start of last year, except for products with a PURL, whose older CVEs are fetched one by one.
 - There is no two-factor login. Keep the platform on your own machine or a trusted network.
 - Ahmia is not used, because its robots.txt forbids automated searches.

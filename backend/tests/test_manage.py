@@ -20,7 +20,7 @@ def versioned(db):
     with engine.begin() as c:
         c.exec_driver_sql("DROP TABLE IF EXISTS alembic_version")
         c.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
-        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0002')")
+        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0003')")
     yield db
     db.close()
     with engine.begin() as c:
@@ -105,10 +105,12 @@ with engine.begin() as c:
         c.execute(text(q))
 manage.migrate(None); manage.migrate(None)
 from app.db import SessionLocal
-from app.models import CVEProduct, JobRun, Product
+from app.models import CVEProduct, JobRun, Product, User
+from app.services.alerts import preferences
 with SessionLocal() as db:
     x, p = db.query(CVEProduct).one(), db.query(Product).one()
     assert (x.status, x.confidence, x.current, x.reviewed) == ("ignored", "possible", True, False)
+    assert preferences(db.query(User).one())["cve"] == {"app": "low", "email": "low"}
     assert (p.importance, p.osv, p.purl) == ("normal", {}, "") and db.query(JobRun).one().requested
 """
     r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, env=env)

@@ -229,7 +229,7 @@ def reopen_expired(db: Session) -> int:
         p = link.product
         raise_alerts(db, p.user_id, "cve", [Item(f"Time to review the accepted risk of {link.cve_id} on {product_name(p)}",
                                                  f"You accepted it because: {reason}", "critical" if link.cve.kev else link.cve.severity,
-                                                 f"#/cve/{link.cve_id}")], "", "")
+                                                 f"#/cve/{link.cve_id}")], "", "", always=True)
     db.commit()
     return len(due)
 

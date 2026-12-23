@@ -42,7 +42,11 @@ The API and the worker are separate processes that share only the database. The 
 
 **Findings.** Each finding has a fingerprint, unique per indicator. When retention removes a finding's text the fingerprint stays, so the same hit is never reported twice. Other people's email addresses and long numbers are masked before anything is saved.
 
-**Email.** Waiting alerts for one person go out as one message. Failed sends are retried five times over about five hours.
+**Alerts.** Everything goes through `raise_alerts` in `services/alerts.py`. It applies each person's choices (`User.alert_prefs`: kind, channel, lowest severity) when the alert is made. An alert someone wants only by email is stored with `in_app` off, so it does not show in their list.
+
+**Ransomware victim alerts.** Rules match country, industry and group. Each hour the last week of victims is checked again, because countries and industries are often filled in later. `victim_notices` remembers who was told about which victim. A victim already found by one of the person's indicators is not reported twice.
+
+**Email.** Waiting alerts for one person go out as one message. Failed sends are retried five times over about five hours. Without email settings alerts wait, up to 7 days, and the website says so. Saving new email settings gives recent failed alerts another chance.
 
 ## Security
 

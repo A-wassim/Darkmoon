@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -6,9 +8,13 @@ from sqlalchemy.orm import Session
 from .. import config, security
 from ..db import get_db, now
 from ..models import LoginSession, User
+from ..services.alerts import preferences
 from ..validation import OptionalEmail
 
 router = APIRouter(prefix="/api")
+
+
+Level = Literal["off", "low", "medium", "high", "critical"]
 
 
 class Login(BaseModel):
@@ -19,6 +25,7 @@ class Login(BaseModel):
 class Profile(BaseModel):
     notify_email: OptionalEmail
     email_alerts: bool
+    alert_prefs: dict[Literal["finding", "cve", "victim"], dict[Literal["app", "email"], Level]] | None = None
 
 
 class PasswordChange(BaseModel):
@@ -27,7 +34,8 @@ class PasswordChange(BaseModel):
 
 
 def _me(u: User) -> dict:
-    return {"id": u.id, "email": u.email, "role": u.role, "notify_email": u.notify_email, "email_alerts": u.email_alerts}
+    return {"id": u.id, "email": u.email, "role": u.role, "notify_email": u.notify_email, "email_alerts": u.email_alerts,
+            "alert_prefs": preferences(u)}
 
 
 def _set_cookie(response: Response, token: str) -> None:
@@ -71,6 +79,8 @@ def me(user: User = Depends(security.current_user)):
 @router.put("/me")
 def update_me(body: Profile, user: User = Depends(security.current_user), db: Session = Depends(get_db)):
     user.notify_email, user.email_alerts = body.notify_email, body.email_alerts
+    if body.alert_prefs is not None:
+        user.alert_prefs = {k: {**v, **body.alert_prefs.get(k, {})} for k, v in preferences(user).items()}
     db.commit()
     return _me(user)
 

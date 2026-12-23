@@ -10,14 +10,17 @@ const head = (title, ...actions) => h('div', { class: 'head' }, h('h1', {}, titl
 const button = (text, fn, cls = '') => h('button', { class: cls, onclick: act(fn) }, text);
 const clamp = text => h('div', { class: 'clamp' }, text);
 const kev = c => (c.kev ? h('span', { class: 'kev', title: 'On the CISA Known Exploited Vulnerabilities list' }, 'Exploited') : null);
+const regions = new Intl.DisplayNames(undefined, { type: 'region' });
+const country = code => { try { return code ? regions.of(code) : ''; } catch { return code; } };
 const facts = pairs => h('dl', {}, pairs.filter(p => p && p[1] !== '' && p[1] !== null).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 
 // --- dashboard ---
 async function dashboard() {
-  const d = await api('/dashboard');
+  const [d, status] = await Promise.all([api('/dashboard'), api('/alerts/unread')]);
   const stat = (n, text, href) => h('a', { href }, h('b', { class: 'num' }, n.toLocaleString()), text);
   return [
     head('Dashboard'),
+    emailNotice(status),
     !d.cve_loaded && h('div', { class: 'panel' }, 'CVE data is still loading. The first import takes several minutes; products are matched as soon as it finishes.'),
     h('div', { class: 'stats' },
       stat(d.new_findings, 'findings to review', '#/findings?status=new'),
@@ -333,22 +336,36 @@ async function showVictim(id) {
   const v = await api(`/ransom/victims/${id}`);
   const d = dialog(v.victim, h('div', {}, facts([
     ['Group', h('a', { href: `#/groups/${encodeURIComponent(v.group_name)}`, onclick: () => d.close() }, v.group_name)],
-    ['Website', v.domain], ['Country', v.country], ['Industry', v.industry], ['Attack date', date(v.attack_date)], ['First seen', time(v.discovered)],
+    ['Website', v.domain], ['Country', country(v.country)], ['Industry', v.industry], ['Attack date', date(v.attack_date)], ['First seen', time(v.discovered)],
     ['Leak site', v.leak_url && external(v.leak_url)], ['Record', v.permalink && external(v.permalink)],
   ]), v.description && [h('h3', {}, 'Claim made by the group'), h('p', { class: 'prose' }, v.description)]), { wide: true, actions: [h('button', { onclick: () => d.close() }, 'Close')] });
 }
 
 const victimColumns = [
   ['Seen', v => time(v.discovered), 'nowrap'], ['Victim', v => [h('b', {}, v.victim), v.domain && h('div', { class: 'small muted' }, v.domain)], 'wrap'],
-  ['Group', v => h('a', { href: `#/groups/${encodeURIComponent(v.group_name)}` }, v.group_name)], ['Country', v => v.country || '–'], ['Industry', v => v.industry || '–'],
+  ['Group', v => h('a', { href: `#/groups/${encodeURIComponent(v.group_name)}` }, v.group_name)], ['Country', v => country(v.country) || '–'], ['Industry', v => v.industry || '–'],
 ];
 
-async function victims(params) {
-  return [head('Ransomware victims'), listing('/ransom/victims', [
-    { name: 'q', label: 'Victim, group or industry' }, { name: 'country', label: 'Country code' },
-    { name: 'days', label: 'Period', options: [['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']] },
-  ], victimColumns, { initial: params, onclick: v => showVictim(v.id).catch(e => toast(e.message)), empty: 'No victims match.' }).el,
-  h('p', { class: 'small muted' }, 'Data from ', external('https://www.ransomware.live'), '. Listings are claims by criminals and may be false.')];
+function addRule(filters, values, done) {
+  formDialog('Alert me about new victims', [
+    { name: 'country', label: 'Country', type: 'select', options: [['', 'Any country'], ...filters.countries.map(c => [c, country(c)]).sort((a, b) => a[1].localeCompare(b[1]))] },
+    { name: 'industry', label: 'Industry', type: 'select', options: [['', 'Any industry'], ...filters.industries.map(x => [x, x])] },
+    { name: 'group_name', label: 'Group (optional)', placeholder: 'akira', hint: 'Choose at least one of the three. A victim must fit everything you fill in.' },
+  ], { country: '', industry: '', ...values }, async v => { await api('/ransom/rules', { method: 'POST', body: v }); toast('Saved. You are told about new victims from now on.'); done?.(); });
+}
+
+async function victims(params, id) {
+  const filters = await api('/ransom/filters');
+  const now = { ...params };
+  if (id) showVictim(id).catch(e => toast(e.message));
+  return [head('Ransomware victims', button('Alert me about new victims', () => addRule(filters, { country: now.country || '', industry: now.industry || '' }))),
+    listing('/ransom/victims', [
+      { name: 'q', label: 'Victim, group or industry' },
+      { name: 'country', label: 'Country', options: [['', 'All countries'], ...filters.countries.map(c => [c, country(c)]).sort((a, b) => a[1].localeCompare(b[1]))] },
+      { name: 'industry', label: 'Industry', options: [['', 'All industries'], ...filters.industries.map(x => [x, x])] },
+      { name: 'days', label: 'Period', options: [['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']] },
+    ], victimColumns, { initial: params, onload: state => Object.assign(now, state), onclick: v => showVictim(v.id).catch(e => toast(e.message)), empty: 'No victims match.' }).el,
+    h('p', { class: 'small muted' }, 'Data from ', external('https://www.ransomware.live'), '. Listings are claims by criminals and may be false.')];
 }
 
 async function groups(params) {
@@ -382,8 +399,8 @@ async function group(_, name) {
     api(path + '/refresh', { method: 'POST' }).then(fill, e => toast(e.message));
   }
   return [head(g.name, button('Alert me about new victims', async () => {
-    await api('/indicators', { method: 'POST', body: { type: 'group', value: g.name, schedule: 'daily' } });
-    toast('Added to your indicators');
+    await api('/ransom/rules', { method: 'POST', body: { group_name: g.name } });
+    toast('Saved. You are told about new victims of this group.');
   })),
   h('section', { class: 'panel' }, facts([['Also known as', g.altname], ['First seen', date(g.first_seen)], ['Last active', date(g.last_seen)],
     ['Victims', `${g.tracked_victims} stored here` + (g.victims_count ? `, ${g.victims_count} in total` : '')]]), about, extra),
@@ -399,16 +416,64 @@ async function iocs(params) {
 }
 
 // --- alerts ---
+const KINDS = { finding: 'Dark web findings', cve: 'CVEs on your products', victim: 'Ransomware victims' };
+const EMAIL_STATUS = { pending: 'Waiting', sent: 'Sent', failed: 'Failed', skipped: 'Not emailed' };
+
+// Says plainly when emails are not getting through, instead of leaving people to wonder.
+function emailNotice(s) {
+  if (!s.email_wanted || (s.email_ready && !s.email_error)) return null;
+  const waiting = s.email_waiting ? ` ${s.email_waiting} ${s.email_waiting === 1 ? 'alert is' : 'alerts are'} waiting to be sent.` : '';
+  return h('div', { class: 'panel notice' }, h('b', {}, s.email_ready ? 'The last email could not be sent. ' : 'Email is not set up yet. '),
+    s.email_ready ? s.email_error : 'You only see alerts here in the app.', waiting, ' ',
+    me.role === 'admin' ? h('a', { href: '#/settings' }, 'Open the email settings') : 'Please tell your administrator.');
+}
+
 async function alerts(params) {
-  const list = listing('/alerts', [{ name: 'unread', label: 'Show', options: [['', 'All alerts'], ['true', 'Unread only']] }], [
-    ['When', a => time(a.created_at), 'nowrap'], ['Alert', a => [a.title, h('div', { class: 'clamp muted' }, a.message)], 'text'],
-    ['Severity', a => severity(a.severity)], ['Email', a => label(a.email_status)],
+  const mark = (a, is_read) => api(`/alerts/${a.id}`, { method: 'PATCH', body: { is_read } });
+  const list = listing('/alerts', [
+    { name: 'q', label: 'Search alerts' },
+    { name: 'unread', label: 'Show', options: [['', 'Read and unread'], ['true', 'Unread only']] },
+    { name: 'type', label: 'About', options: [['', 'Everything'], ...Object.entries(KINDS)] },
+    { name: 'severity', label: 'Severity', options: [['', 'Any severity'], ...['critical', 'high', 'medium', 'low'].map(x => [x, label(x)])] },
+  ], [
+    ['When', a => time(a.created_at), 'nowrap'], ['Alert', a => [a.title, h('div', { class: 'clamp muted' }, a.message)], 'text wrap'],
+    ['Severity', a => severity(a.severity)], ['Email', a => EMAIL_STATUS[a.email_status], 'nowrap'],
+    ['', a => button(a.is_read ? 'Mark unread' : 'Mark read', async () => { await mark(a, !a.is_read); list.reload(); badge(); }), 'nowrap'],
   ], {
     initial: params, rowClass: a => (a.is_read ? '' : 'unread'), empty: 'No alerts.',
-    onclick: async a => { await api(`/alerts/${a.id}/read`, { method: 'POST' }).catch(() => {}); go(a.link); },
+    onclick: async a => { await mark(a, true).catch(() => {}); go(a.link); },
   });
   const all = (method, path) => async () => { await api(path, { method }); list.reload(); badge(); };
-  return [head('Alerts', button('Mark all read', all('POST', '/alerts/read-all')), button('Clear read alerts', all('DELETE', '/alerts'))), list.el];
+  return [head('Alerts', h('a', { class: 'button', href: '#/choices' }, 'Choose what you get'), button('Mark all read', all('POST', '/alerts/read-all')),
+    button('Clear read alerts', () => confirmDialog('Clear read alerts', 'Alerts you have read are deleted. The findings and CVEs themselves stay.', 'Clear', all('DELETE', '/alerts')))),
+  emailNotice(await api('/alerts/unread')), list.el];
+}
+
+const LEVELS = [['low', 'All'], ['medium', 'Medium and above'], ['high', 'High and critical'], ['critical', 'Only critical'], ['off', 'None']];
+async function choices() {
+  const [rules, filters, status] = await Promise.all([api('/ransom/rules'), api('/ransom/filters'), api('/alerts/unread')]);
+  const select = (kind, channel) => {
+    const s = h('select', { name: `${kind}.${channel}`, 'aria-label': `${KINDS[kind]}, ${channel === 'app' ? 'in the app' : 'by email'}` },
+      (kind === 'victim' ? [['low', 'Yes'], ['off', 'No']] : LEVELS).map(([v, t]) => h('option', { value: v }, t)));
+    const v = me.alert_prefs[kind][channel];
+    s.value = kind === 'victim' && v !== 'off' ? 'low' : v;
+    return s;
+  };
+  const form = h('form', { onsubmit: async e => {
+    e.preventDefault();
+    const v = readForm(form), prefs = {};
+    for (const kind in KINDS) prefs[kind] = { app: v[`${kind}.app`], email: v[`${kind}.email`] };
+    try { me = await api('/me', { method: 'PUT', body: { notify_email: v.notify_email, email_alerts: v.email_alerts, alert_prefs: prefs } }); toast('Saved'); } catch (err) { toast(err.message); }
+  } }, table([['Tell me about', k => h('b', {}, KINDS[k])], ['In the app', k => select(k, 'app')], ['By email', k => select(k, 'email')]], Object.keys(KINDS)),
+  h('p', { class: 'small muted' }, 'This applies to new alerts. Reminders you set yourself, such as reviewing an accepted risk, always appear in the app.'),
+  h('div', { class: 'form' }, field({ name: 'email_alerts', label: 'Send me emails', type: 'checkbox' }, me.email_alerts),
+    field({ name: 'notify_email', label: 'Send them to', type: 'email', placeholder: me.email, hint: `Leave empty to use ${me.email}` }, me.notify_email),
+    h('button', { class: 'primary' }, 'Save')));
+  return [head('Alert choices'), emailNotice(status), h('section', { class: 'panel' }, h('h2', {}, 'What you get'), form),
+    h('section', { class: 'panel' }, h('div', { class: 'head' }, h('h2', {}, 'New ransomware victims'), button('Add', () => addRule(filters, {}, render))),
+      h('p', { class: 'muted' }, 'You are told when a new victim fits one of these. About one in ten victims is listed without a country or industry; if that is added within a week, you still get the alert.'),
+      table([['Country', x => country(x.country) || 'Any'], ['Industry', x => x.industry || 'Any'], ['Group', x => x.group_name || 'Any'],
+        ['', x => button('Remove', async () => { await api(`/ransom/rules/${x.id}`, { method: 'DELETE' }); render(); }, 'danger')]], rules, { empty: 'None yet. For example, choose your own country.' }))];
 }
 
 // --- settings and admin ---
@@ -424,10 +489,7 @@ function inlineForm(fields, values, text, save) {
 
 async function account() {
   return [head('My account'),
-    h('section', { class: 'panel' }, h('h2', {}, 'Alert emails'), inlineForm([
-      { name: 'email_alerts', label: 'Email me when something new is found', type: 'checkbox' },
-      { name: 'notify_email', label: 'Send to', type: 'email', placeholder: me.email, hint: `Leave empty to use ${me.email}` },
-    ], me, 'Save', async v => { me = await api('/me', { method: 'PUT', body: v }); toast('Saved'); })),
+    h('p', { class: 'lead' }, 'Looking for emails and alerts? ', h('a', { href: '#/choices' }, 'Choose what you get')),
     h('section', { class: 'panel' }, h('h2', {}, 'Password'), inlineForm([
       { name: 'current', label: 'Current password', type: 'password', required: true, autocomplete: 'current-password' },
       { name: 'new', label: 'New password', type: 'password', required: true, minLength: 12, autocomplete: 'new-password', hint: 'At least 12 characters. Other devices are signed out.' },
@@ -449,9 +511,9 @@ async function settings() {
   const remove = name => s[name] && button('Remove saved key', async () => { await api('/settings', { method: 'PUT', body: { ...plain, [name]: '' } }); render(); }, 'danger');
   return [head('Settings'),
     h('section', { class: 'panel' }, h('h2', {}, 'Email server'), inlineForm([
-      { name: 'smtp_host', label: 'Server', placeholder: 'smtp.example.com' }, { name: 'smtp_port', label: 'Port', type: 'number', min: 1, max: 65535 },
+      { name: 'smtp_host', label: 'Server', placeholder: 'smtp.gmail.com', hint: 'Your email provider lists this under SMTP. For Gmail it is smtp.gmail.com with port 587 and STARTTLS.' }, { name: 'smtp_port', label: 'Port', type: 'number', min: 1, max: 65535 },
       { name: 'smtp_tls', label: 'Encryption', type: 'select', options: [['starttls', 'STARTTLS'], ['ssl', 'TLS'], ['none', 'None']] },
-      { name: 'smtp_from', label: 'Sender address', type: 'email' }, { name: 'smtp_user', label: 'Username', autocomplete: 'off' }, secret('smtp_password', 'Password'),
+      { name: 'smtp_from', label: 'Sender address', type: 'email' }, { name: 'smtp_user', label: 'Username', autocomplete: 'off' }, secret('smtp_password', 'Password', 'Gmail and many others need an app password here, made in your account\'s security settings. Your normal password will not work.'),
       { name: 'public_url', label: 'Address of this platform', hint: 'Used for links in emails' },
     ], plain, 'Save', save), h('p', {}), h('div', { class: 'row' },
       button('Send test email', async () => { const r = await api('/settings/test-email', { method: 'POST' }); toast(`Sent to ${r.sent_to}`); }))),
@@ -545,6 +607,7 @@ async function render() {
   if (name === 'cve') { view = vulns; active = 'vulns'; }
   if (name === 'groups' && id) view = group;
   if (name === 'account') view = account;
+  if (name === 'choices') { view = choices; active = 'alerts'; }
   if (!view) { view = dashboard; active = 'dashboard'; }
   const main = h('main', {}, h('p', { class: 'muted' }, 'Loading…'));
   document.querySelectorAll('dialog').forEach(d => d.remove());

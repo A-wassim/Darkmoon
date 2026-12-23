@@ -19,6 +19,7 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(default=True)
     notify_email: Mapped[str] = mapped_column(String(254), default="")
     email_alerts: Mapped[bool] = mapped_column(default=True)
+    alert_prefs: Mapped[dict] = mapped_column(JSON, default=dict)  # see services.alerts.preferences
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
 
@@ -187,6 +188,26 @@ class RansomVictim(Base):
     permalink: Mapped[str] = mapped_column(Text, default="")
 
 
+class VictimRule(Base):
+    """'Tell me about new victims like this'. Empty fields match everything."""
+    __tablename__ = "victim_rules"
+    __table_args__ = (UniqueConstraint("user_id", "country", "industry", "group_name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    country: Mapped[str] = mapped_column(String(10), default="")
+    industry: Mapped[str] = mapped_column(String(120), default="")
+    group_name: Mapped[str] = mapped_column(String(120), default="")
+    after_id: Mapped[int] = mapped_column(default=0)  # only victims stored after the rule was made
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+
+
+class VictimNotice(Base):
+    """Who has already been told about which victim."""
+    __tablename__ = "victim_notices"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    victim_id: Mapped[int] = mapped_column(ForeignKey("ransom_victims.id", ondelete="CASCADE"), primary_key=True)
+
+
 class IoC(Base):
     __tablename__ = "iocs"
     __table_args__ = (UniqueConstraint("group_name", "type", "value"),)
@@ -203,11 +224,12 @@ class Alert(Base):
     __tablename__ = "alerts"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = _user_fk()
-    type: Mapped[str] = mapped_column(String(10))  # finding | cve
+    type: Mapped[str] = mapped_column(String(10))  # finding | cve | victim
     title: Mapped[str] = mapped_column(Text)
     message: Mapped[str] = mapped_column(Text, default="")
     severity: Mapped[str] = mapped_column(String(10), default="medium")
     link: Mapped[str] = mapped_column(String(300), default="")
+    in_app: Mapped[bool] = mapped_column(default=True)  # False: exists only to be emailed
     is_read: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now, index=True)
     email_status: Mapped[str] = mapped_column(String(10), default="pending", index=True)  # pending | sent | failed | skipped

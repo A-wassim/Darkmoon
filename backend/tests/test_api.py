@@ -61,8 +61,8 @@ def test_users_are_isolated(db, make_user, client_for):
     db.add_all([f, alert])
     db.commit()
     for method, path in [("GET", f"/api/findings/{f.id}"), ("PATCH", f"/api/findings/{f.id}"), ("DELETE", f"/api/indicators/{i['id']}"),
-                         ("POST", f"/api/indicators/{i['id']}/run"), ("DELETE", f"/api/products/{p['id']}"), ("POST", f"/api/alerts/{alert.id}/read")]:
-        assert cb.request(method, path, json={} if method == "PATCH" else None).status_code == 404, path
+                         ("POST", f"/api/indicators/{i['id']}/run"), ("DELETE", f"/api/products/{p['id']}"), ("PATCH", f"/api/alerts/{alert.id}")]:
+        assert cb.request(method, path, json={"is_read": True} if method == "PATCH" else None).status_code == 404, path
     assert cb.get("/api/findings").json()["total"] == 0 and ca.get("/api/findings").json()["total"] == 1
     assert cb.get("/api/users").status_code == 403 and cb.get("/api/settings").status_code == 403
     assert ca.post("/api/indicators", json={"type": "domain", "value": "acme.com"}).status_code == 409

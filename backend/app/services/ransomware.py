@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..db import now
-from ..models import IoC, RansomGroup, RansomVictim
+from ..models import Finding, Indicator, IoC, RansomGroup, RansomVictim, VictimNotice, VictimRule
 from ..security import get_setting
 from . import darkweb
+from .alerts import Item, raise_alerts
 
 PRO = "https://api-pro.ransomware.live"
 FREE = "https://api.ransomware.live/v2"
@@ -78,12 +79,13 @@ def parse_victim(d: dict) -> dict | None:
     if not name or not group:
         return None
     attacked = _date(_pick(d, "attackdate", "published"))
+    industry = _pick(d, "activity", "sector", "industry")
     link = _pick(d, "permalink") or _pick(d, "url")
     return {
         "ext_key": hashlib.sha256(f"{name.lower()}@{group}".encode()).hexdigest(),
         "victim": name, "group_name": group[:120],
         "domain": _pick(d, "website", "domain")[:300], "country": _pick(d, "country")[:10],
-        "industry": _pick(d, "activity", "sector", "industry")[:120],
+        "industry": "" if industry.lower() == "not found" else industry[:120],
         "description": darkweb.mask_pii(_plain(_pick(d, "description")), ""),
         "attack_date": attacked, "discovered": _date(_pick(d, "discovered")) or attacked or now(),
         "leak_url": _pick(d, "claim_url", "post_url"),
@@ -132,6 +134,35 @@ def store_groups(db: Session, rows: list[dict]) -> None:
     db.commit()
 
 
+def notify_rules(db: Session) -> int:
+    """Alerts people whose rules fit. Looks back a week, because country and industry are often filled in later."""
+    rules: dict[int, list[VictimRule]] = {}
+    for r in db.scalars(select(VictimRule)):
+        rules.setdefault(r.user_id, []).append(r)
+    recent = db.scalars(select(RansomVictim).where(RansomVictim.discovered >= now() - timedelta(days=7))
+                        .order_by(RansomVictim.id)).all() if rules else []
+    total = 0
+    for user_id, mine in rules.items():
+        told = set(db.scalars(select(VictimNotice.victim_id).where(VictimNotice.user_id == user_id)))
+        # An indicator of theirs that found the same victim has already raised an alert.
+        found = set(db.scalars(select(Finding.content_hash).join(Indicator).where(
+            Indicator.user_id == user_id, Finding.source == darkweb.LEAK_INDEX)))
+        items = []
+        for v in recent:
+            if v.id in told or not any(v.id > r.after_id and r.country in ("", v.country) and r.industry in ("", v.industry)
+                                       and r.group_name in ("", v.group_name) for r in mine):
+                continue
+            db.add(VictimNotice(user_id=user_id, victim_id=v.id))
+            if darkweb.fingerprint(darkweb.LEAK_INDEX, v.ext_key) not in found:
+                about = ", ".join(x for x in (v.industry, v.country, v.domain) if x)
+                items.append(Item(f"New ransomware victim: {v.victim}", f"Listed by {v.group_name}. {about}".strip(), "medium",
+                                  f"#/victims/{v.id}"))
+        raise_alerts(db, user_id, "victim", items, "new ransomware victims", "#/victims?days=7")
+        total += len(items)
+        db.commit()
+    return total
+
+
 def run(db: Session) -> str:
     first = db.scalar(select(func.count()).select_from(RansomVictim)) == 0
     today = now()
@@ -151,7 +182,8 @@ def run(db: Session) -> str:
             new += store_victims(db, _rows(api.get("/recentvictims"), "victims"))
         store_groups(db, _rows(api.get("/groups"), "groups"))
     hits = darkweb.scan_index_for_all(db)
-    return f"{new} new victims, {hits} matched an indicator ({'Pro' if api.pro else 'free'} API)"
+    told = notify_rules(db)
+    return f"{new} new victims, {hits} matched an indicator, {told} matched a victim alert ({'Pro' if api.pro else 'free'} API)"
 
 
 # --- group detail, fetched when someone opens the group ---

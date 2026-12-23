@@ -13,7 +13,7 @@ from ..db import get_db, now
 from ..models import (CVE, Alert, AuditLog, CVEProduct, Finding, Indicator, JobRun, LoginSession, NotificationLog,
                       Product, RansomVictim, User)
 from ..services.matching import priority
-from ..services.notify import send_mail
+from ..services.notify import explain, is_configured, retry_failed, send_mail
 from ..validation import Email, OptionalEmail
 from .common import Page, dump, owned, paginate
 from .ransom import victims_per_day
@@ -51,17 +51,35 @@ def dashboard(user: User = Depends(security.current_user), db: Session = Depends
 
 
 @router.get("/alerts")
-def alerts(page: int = Page, unread: bool = False, user: User = Depends(security.current_user),
-           db: Session = Depends(get_db)):
-    stmt = select(Alert).where(Alert.user_id == user.id)
+def alerts(page: int = Page, unread: bool = False, type: Literal["", "finding", "cve", "victim"] = "",
+           severity: Literal["", "low", "medium", "high", "critical"] = "", q: str = "",
+           user: User = Depends(security.current_user), db: Session = Depends(get_db)):
+    stmt = select(Alert).where(Alert.user_id == user.id, Alert.in_app)
     if unread:
         stmt = stmt.where(~Alert.is_read)
+    if type:
+        stmt = stmt.where(Alert.type == type)
+    if severity:
+        stmt = stmt.where(Alert.severity == severity)
+    if q:
+        stmt = stmt.where(func.lower(Alert.title + " " + Alert.message).contains(q.lower(), autoescape=True))
     return paginate(db, stmt.order_by(Alert.id.desc()), page, dump)
 
 
 @router.get("/alerts/unread")
 def unread_count(user: User = Depends(security.current_user), db: Session = Depends(get_db)):
-    return {"count": db.scalar(select(func.count()).select_from(Alert).where(Alert.user_id == user.id, ~Alert.is_read))}
+    """The number on the menu, plus whether emails are getting through."""
+    def count(*where):
+        return db.scalar(select(func.count()).select_from(Alert).where(Alert.user_id == user.id, *where))
+    last = db.scalar(select(NotificationLog).where(NotificationLog.user_id == user.id).order_by(NotificationLog.id.desc()).limit(1))
+    ready = is_configured(db)
+    return {"count": count(Alert.in_app, ~Alert.is_read), "email_wanted": user.email_alerts, "email_ready": ready,
+            "email_waiting": count(Alert.email_status == "pending"),
+            "email_error": last.error if ready and last and last.status == "failed" else ""}
+
+
+class AlertPatch(BaseModel):
+    is_read: bool
 
 
 @router.post("/alerts/read-all")
@@ -71,9 +89,9 @@ def read_all(user: User = Depends(security.current_user), db: Session = Depends(
     return {"ok": True}
 
 
-@router.post("/alerts/{id_}/read")
-def read_one(id_: int, user: User = Depends(security.current_user), db: Session = Depends(get_db)):
-    owned(db, Alert, id_, user).is_read = True
+@router.patch("/alerts/{id_}")
+def mark(id_: int, body: AlertPatch, user: User = Depends(security.current_user), db: Session = Depends(get_db)):
+    owned(db, Alert, id_, user).is_read = body.is_read
     db.commit()
     return {"ok": True}
 
@@ -81,7 +99,7 @@ def read_one(id_: int, user: User = Depends(security.current_user), db: Session 
 @router.delete("/alerts")
 def clear_alerts(user: User = Depends(security.current_user), db: Session = Depends(get_db)):
     """Clears read alerts only, so nothing disappears unseen."""
-    db.execute(delete(Alert).where(Alert.user_id == user.id, Alert.is_read, Alert.email_status != "pending"))
+    db.execute(delete(Alert).where(Alert.user_id == user.id, Alert.in_app, Alert.is_read, Alert.email_status != "pending"))
     db.commit()
     return {"ok": True}
 
@@ -112,6 +130,8 @@ def get_settings(user: User = Depends(security.admin_user), db: Session = Depend
 
 @router.put("/settings")
 def put_settings(body: SettingsIn, user: User = Depends(security.admin_user), db: Session = Depends(get_db)):
+    if body.smtp_tls == "none" and body.smtp_user and body.smtp_host not in ("localhost", "127.0.0.1"):
+        raise HTTPException(422, "Without encryption the email password could be read on the way. Choose STARTTLS or TLS.")
     changed = []
     for key, value in body.model_dump().items():
         if value is not None and str(value) != security.get_setting(db, key):
@@ -119,6 +139,8 @@ def put_settings(body: SettingsIn, user: User = Depends(security.admin_user), db
             changed.append(key)
     if changed:
         security.audit(db, user.email, "settings.update", ", ".join(changed))
+    if any(k.startswith("smtp_") for k in changed):
+        retry_failed(db)
     db.commit()
     return get_settings(user, db)
 
@@ -129,7 +151,7 @@ def test_email(user: User = Depends(security.admin_user), db: Session = Depends(
     try:
         send_mail(db, to, "[CTI] Test email", "Email delivery works.", "<p>Email delivery works.</p>")
     except Exception as e:
-        raise HTTPException(502, f"Sending failed: {e}") from e
+        raise HTTPException(502, explain(e)) from e
     return {"sent_to": to}
 
 

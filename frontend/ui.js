@@ -60,7 +60,12 @@ export const external = url => (/^https?:\/\//.test(url) && !/^https?:\/\/[^/]*\
 export function dialog(title, content, { wide = false, actions = [], onclose } = {}) {
   const d = h('dialog', { class: wide ? 'wide' : '', 'aria-label': title }, h('h2', {}, title), content,
     actions.length ? h('div', { class: 'actions' }, actions) : null);
-  d.addEventListener('close', () => { d.remove(); onclose?.(); });
+  d.addEventListener('close', () => {
+    const message = d.querySelector('.toast'); // keep "Saved" on screen when its dialog goes away
+    d.remove();
+    if (message) (document.querySelector('dialog[open]') || document.body).append(message);
+    onclose?.();
+  });
   d.addEventListener('click', e => { if (e.target === d) d.close(); });
   document.body.append(d);
   d.showModal();
@@ -135,7 +140,7 @@ export function listing(endpoint, filters, columns, options = {}) {
     try {
       const data = await api(endpoint + query(state));
       if (mine !== latest) return;
-      options.onload?.();
+      options.onload?.(state);
       const pages = Math.max(1, Math.ceil(data.total / data.size));
       const go = n => () => { state.page = n; load(); };
       body.replaceChildren(table(columns, data.items, options), h('div', { class: 'row small muted' },

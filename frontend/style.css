@@ -42,6 +42,7 @@ main { padding: 26px 32px 60px; max-width: 1320px; width: 100%; }
 .wrap { overflow-wrap: anywhere; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px; margin-bottom: 18px; }
+.notice { border-color: var(--medium); }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 18px; }
 .stats a { padding: 16px 18px; color: inherit; text-decoration: none; border-left: 1px solid var(--line); }
@@ -71,7 +72,8 @@ td.match-cell { min-width: 130px; }
 .list li:first-child { border-top: 0; padding-top: 0; }
 
 button, .button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
-button:hover { background: var(--hover); }
+.button { text-decoration: none; }
+button:hover, .button:hover { background: var(--hover); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.primary:hover { opacity: .9; }
 button.danger { color: var(--critical); }
