@@ -6,7 +6,7 @@ import pytest
 from app.db import now
 from app.models import Alert, Finding, Indicator, RansomVictim, WatchedPage
 from app.services import darkweb, ransomware
-from tests.conftest import fake_api
+from tests.helpers import fake_api
 
 
 @pytest.fixture

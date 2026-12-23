@@ -9,7 +9,7 @@ from app.models import CVE, Alert, AuditLog, CpeRange, Finding, Indicator, JobRu
 from app.security import get_setting, set_setting
 from app.services import notify
 from app.worker import is_due
-from tests.conftest import PASSWORD
+from tests.helpers import PASSWORD
 
 
 def test_every_endpoint_needs_login():

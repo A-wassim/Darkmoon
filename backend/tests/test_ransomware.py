@@ -7,7 +7,7 @@ from app.db import now
 from app.models import CVE, CVEProduct, IoC, Product, RansomFile, RansomGroup, RansomVictim, Setting
 from app.security import set_setting
 from app.services import groups, ransomware
-from tests.conftest import fake_api
+from tests.helpers import fake_api
 
 
 @pytest.fixture(autouse=True)
