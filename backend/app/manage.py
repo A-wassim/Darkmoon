@@ -54,7 +54,7 @@ def has_users(_) -> None:
 
 def _need_sqlite() -> None:
     if engine.dialect.name != "sqlite":
-        raise SystemExit("This command is for SQLite. For PostgreSQL see the README.")
+        raise SystemExit("This command is for SQLite. For PostgreSQL see docs/USAGE.md, section Docker.")
 
 
 def _copy_db(source: Path, target: Path) -> None:
