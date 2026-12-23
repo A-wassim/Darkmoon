@@ -58,4 +58,7 @@ The API and the worker are separate processes that share only the database. The 
 - Requests that change data need a custom header, which other websites cannot send (CSRF protection).
 - Watched pages may not point to private addresses. This is checked before and after connecting (SSRF protection). robots.txt is followed.
 - API keys and the email password are encrypted with `data/secret.key`. This protects a leaked database, not a leaked `data` folder.
+- Requests over 1 MB are refused, and login attempts are limited to 10 per 15 minutes for each address and each account.
+- Packages are installed with hashes. To change one, edit `backend/requirements.in` and run `pip-compile --generate-hashes requirements.in` in `backend`.
+- Patterns that run over outside text have length limits, so a crafted page cannot keep the worker busy. A test checks this.
 - The data folder is readable only by the account that runs the platform.

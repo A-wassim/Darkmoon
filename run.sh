@@ -3,9 +3,12 @@
 set -euo pipefail
 umask 077  # new files are readable by this account only
 cd "$(dirname "$0")"
-if [ ! -x .venv/bin/uvicorn ]; then
-  python3 -m venv .venv
-  .venv/bin/pip install -q -r backend/requirements.txt
+# Install on the first start and whenever the list changes. The hashes make pip refuse altered packages.
+if ! cmp -s backend/requirements.txt .venv/installed.txt; then
+  echo "Installing the required packages..."
+  [ -x .venv/bin/python ] || python3 -m venv .venv
+  .venv/bin/pip install -q --require-hashes -r backend/requirements.txt
+  cp backend/requirements.txt .venv/installed.txt
 fi
 PY="$PWD/.venv/bin/python"
 PORT="${PORT:-8000}"
@@ -23,7 +26,8 @@ fi
 
 "$PY" -m app.worker &
 worker=$!
-"$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --log-level warning &
+"$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --log-level warning \
+  --no-proxy-headers --no-server-header &
 web=$!
 stopping=
 trap 'stopping=1' INT TERM HUP

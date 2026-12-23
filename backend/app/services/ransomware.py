@@ -116,7 +116,7 @@ _CVE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 
 def _tidy(text: str) -> str:
     """Technique texts copied from MITRE contain [links](https://...) and (Citation: ...) marks."""
-    return re.sub(r"\(Citation: [^)]*\)", "", re.sub(r"\[([^\]]+)\]\(https?://[^)]*\)", r"\1", _plain(text))).strip()
+    return re.sub(r"\(Citation: [^)(]{0,300}\)", "", re.sub(r"\[([^\]\[]{1,300})\]\(https?://[^)(]{0,500}\)", r"\1", _plain(text))).strip()
 
 
 def parse_profile(d: dict) -> dict:

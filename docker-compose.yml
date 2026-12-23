@@ -28,7 +28,7 @@ services:
   api:
     <<: *app
     # Only the proxy can reach this port, so its forwarded client address can be trusted.
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=* --no-server-header
     depends_on: { migrate: { condition: service_completed_successfully } }
 
   worker:

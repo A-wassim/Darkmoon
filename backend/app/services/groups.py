@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..db import now
 from ..models import IoC, RansomFile, RansomGroup, RansomVictim
 from ..security import get_setting
+from .darkweb import EMAIL
 from .ransomware import Api, _date, _pick, _plain, _rows, load_month, missing_months, parse_profile
 
 MAX_NOTES = 10
@@ -23,7 +24,7 @@ REFRESH = timedelta(days=7)
 _IOC_PATTERNS = {
     "url": re.compile(r"https?://[^\s\"'<>)\]]+", re.I),
     "domain": re.compile(r"\b[a-z2-7]{56}\.onion\b", re.I),
-    "email": re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+"),
+    "email": EMAIL,
     "btc": re.compile(r"\b(?:bc1[a-z0-9]{25,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b"),
     "sha256": re.compile(r"\b[a-f0-9]{64}\b", re.I),
 }

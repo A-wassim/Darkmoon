@@ -41,7 +41,8 @@ class Hit:
 
 
 # --- text matching ---
-_EMAIL = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
+# The lengths are limited on purpose: without limits a long text can keep this busy for minutes.
+EMAIL = re.compile(r"[\w.+\-]{1,64}@[\w\-]{1,63}(?:\.[\w\-]{1,63}){1,8}")
 _LONG_NUMBER = re.compile(r"\b\d(?:[ \-]?\d){8,18}\b")  # SSNs, cards, phone numbers
 
 
@@ -62,7 +63,7 @@ def mask_pii(text: str, keep: str) -> str:
             return s
         local, domain = s.split("@", 1)
         return f"{local[0]}***@{domain}"
-    return _LONG_NUMBER.sub(lambda m: m.group() if m.group() == keep else "[number hidden]", _EMAIL.sub(email, text))
+    return _LONG_NUMBER.sub(lambda m: m.group() if m.group() == keep else "[number hidden]", EMAIL.sub(email, text))
 
 
 def snippet(text: str, m: re.Match, keep: str, width: int = 160) -> str:
@@ -78,6 +79,9 @@ class FetchError(Exception):
 
 def is_onion(url: str) -> bool:
     return (urlsplit(url).hostname or "").endswith(".onion")
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 def check_url(url: str) -> None:
@@ -98,6 +102,8 @@ def check_url(url: str) -> None:
 def _check_ip(ip: str) -> None:
     addr = ipaddress.ip_address(ip.split("%")[0])
     addr = getattr(addr, "ipv4_mapped", None) or addr
+    if addr.version == 6 and (addr in _NAT64 or int(addr) < 2**32):  # forms that carry an IPv4 address inside
+        addr = ipaddress.ip_address(int(addr) & 0xFFFFFFFF)
     if not addr.is_global or addr.is_multicast:
         raise FetchError("Address is not public")
 
@@ -116,9 +122,11 @@ def _get(url: str) -> tuple[int, str, bytes]:
             if r.is_redirect:
                 url = urljoin(url, r.headers["location"])
                 continue
-            body = b""
+            body, deadline = b"", time.monotonic() + (180 if onion else 60)
             for chunk in r.iter_bytes():
                 body += chunk
+                if time.monotonic() > deadline:
+                    raise FetchError("The page took too long to load")
                 if len(body) > MAX_BYTES:
                     break
             return r.status_code, r.headers.get("content-type", ""), body[:MAX_BYTES]

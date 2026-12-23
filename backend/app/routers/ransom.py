@@ -219,8 +219,8 @@ def iocs_csv(type: str = "", group: str = "", q: str = "", user: User = Depends(
     w.writerow(["type", "value", "group", "source", "confidence", "added"])
     for i in db.scalars(_iocs(type, group, q)):
         # A leading quote stops spreadsheets from running a value as a formula.
-        value = "'" + i.value if i.value[:1] in "=+-@\t\r" else i.value
-        w.writerow([i.type, value, i.group_name, i.source, i.confidence, i.created_at.date().isoformat()])
+        cells = ["'" + x if x[:1] in ("=", "+", "-", "@", "\t", "\r") else x for x in (i.type, i.value, i.group_name, i.source)]
+        w.writerow([*cells, i.confidence, i.created_at.date().isoformat()])
     return _download(out.getvalue(), "iocs.csv", "text/csv; charset=utf-8")
 
 
