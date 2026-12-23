@@ -188,7 +188,7 @@ def decide_vulns(body: Decision, user: User = Depends(current_user), db: Session
     review = None
     if body.decision == "accepted":
         if not note:
-            raise HTTPException(422, "Please write down why you accept this risk")
+            raise HTTPException(422, "A reason is required to accept a risk")
         if body.review_by:
             review = datetime.combine(body.review_by, time(), timezone.utc)
             if review <= now():

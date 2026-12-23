@@ -145,7 +145,7 @@ def _item(c: CVE, p: Product, link: CVEProduct, why: str = "") -> Item:
     if c.kev:
         bits.append("known exploited (CISA KEV)")
     sure = link.confidence == "confirmed"
-    check = "" if sure else f"Possible match, please check: {link.doubt}\n"
+    check = "" if sure else f"Possible match, to verify: {link.doubt}\n"
     return Item(f"{c.id} {'affects' if sure else 'may affect'} {product_name(p)}{why}",
                 f"{', '.join(bits)}\n{check}{c.summary[:500]}", "critical" if c.kev else c.severity, f"#/cve/{c.id}")
 

@@ -22,10 +22,10 @@ Only one copy can run at a time. If the worker or the website crashes, the other
 
 ## First steps
 
-1. **Products → Add product.** Pick a suggestion when one appears. Set your exact version and what it runs on: this is what makes matches accurate. If you are asked about other names, tick the ones you use.
+1. **Products → Add product.** Pick a suggestion when one appears. Set your exact version and what it runs on: this is what makes matches accurate. If related names are shown, select those that apply.
 2. **Indicators → Add indicator.** Start with your company domain.
 3. **Settings** (admin): add the email server, then press **Send test email**. Gmail and many others need an *app password*, made in your account's security settings. Until email works, alerts wait up to 7 days and are then sent together.
-4. **Alerts → Choose what you get.** Pick what reaches you in the app and by email, and from what severity. Here you can also ask for new ransomware victims from your country or industry.
+4. **Alerts → Alert preferences.** Select what reaches you in the app and by email, and from what severity. Here you can also ask for new ransomware victims from your country or industry.
 
 ### Working with CVEs
 
@@ -35,7 +35,7 @@ Only one copy can run at a time. If the worker or the website crashes, the other
 | Possible | Something is unclear. The reason is shown, and often you can fix it for all CVEs at once by completing the product |
 | Priority | What to fix first, 0 to 100: severity (40), known exploited (25), exploit likelihood (25), importance of the product (10). Possible matches rank 10 lower |
 
-Open a CVE to decide: it affects us, it does not, fixed, accept the risk (with a reason and an optional review date), or ignore. To decide on many at once, tick them in the list. Every decision is kept in the history.
+Open a CVE to record a decision: affected, not affected, fixed, risk accepted (with a reason and an optional review date) or ignored. Select several in the list to decide on them together. Every decision is kept in the history.
 
 After you update software, change its version under **Products**. CVEs that no longer apply are marked fixed. If an accepted risk gets worse or its review date arrives, you get an alert.
 

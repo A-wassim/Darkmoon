@@ -110,7 +110,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     row = db.get(LoginSession, _hash_token(token)) if token else None
     user = db.get(User, row.user_id) if row and row.expires_at > now() else None
     if not user or not user.is_active:
-        raise HTTPException(401, "Please sign in")
+        raise HTTPException(401, "Sign in required")
     return user
 
 

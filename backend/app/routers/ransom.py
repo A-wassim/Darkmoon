@@ -69,7 +69,7 @@ def add_rule(body: RuleIn, user: User = Depends(current_user), db: Session = Dep
     rule = VictimRule(user_id=user.id, country=body.country.strip().upper(), industry=body.industry.strip(),
                       group_name=body.group_name.strip().lower(), after_id=db.scalar(select(func.max(RansomVictim.id))) or 0)
     if not (rule.country or rule.industry or rule.group_name):
-        raise HTTPException(422, "Choose at least a country, an industry or a group. All victims together would be about 60 alerts a day.")
+        raise HTTPException(422, "Select at least a country, an industry or a group")
     db.add(rule)
     audit(db, user.email, "victim_alert.add", ", ".join(x for x in (rule.country, rule.industry, rule.group_name) if x))
     try:
