@@ -370,6 +370,7 @@ function showFile(f) {
   });
 }
 
+const OWN_USE = () => h('p', { class: 'small muted' }, 'For use inside your organisation. Ransomware.live does not allow publishing its data or passing it on as a feed.');
 const library = (kind, title, lead, empty) => async params => {
   const first = await api('/ransom/files' + query({ kind }));
   return [head(title), h('p', { class: 'lead' }, lead),
@@ -377,7 +378,7 @@ const library = (kind, title, lead, empty) => async params => {
     (first.pro || kind === 'yara') && listing('/ransom/files', [{ name: 'q', label: 'Search names and text' }], [
       ['Group', f => h('a', { href: `#/groups/${encodeURIComponent(f.group_name)}` }, f.group_name)], ['File', f => h('b', { class: 'wrap' }, f.name)],
       ['Size', f => `${Math.max(1, Math.round(f.length / 1024))} KB`, 'num'], ['Fetched', f => date(f.fetched_at), 'nowrap'],
-    ], { initial: { kind, ...params }, empty, onclick: f => api(`/ransom/files/${f.id}`).then(showFile, e => toast(e.message)) }).el].filter(Boolean);
+    ], { initial: { kind, ...params }, empty, onclick: f => api(`/ransom/files/${f.id}`).then(showFile, e => toast(e.message)) }).el, OWN_USE()].filter(Boolean);
 };
 const yara = library('yara', 'YARA rules', 'Patterns that help security tools recognise a group\'s malware. Download one and load it into a scanner that supports YARA.',
   'None collected yet. The worker fetches them group by group, the most active first.');
@@ -468,7 +469,7 @@ async function group(_, name) {
   const update = async () => {
     g = await api(path + '/refresh', { method: 'POST' });
     fill(g);
-    status.replaceChildren(g.outdated ? h('p', { class: 'muted small' }, 'YARA rules for this group are being fetched. The free service is slow, so this can take a minute or two.') : '');
+    status.replaceChildren(g.outdated ? h('p', { class: 'muted small' }, 'Details for this group are being fetched. This can take a minute or two.') : '');
     // Look again while the page is open; the worker fetches it next.
     if (g.outdated) setTimeout(() => { if (status.isConnected) update().catch(() => {}); }, 15000);
   };
@@ -488,7 +489,7 @@ async function iocs(params) {
     { name: 'type', label: 'Type', options: [['', 'All types'], ...types.map(t => [t, t])] }],
   iocColumns, { initial: params, onload: state => Object.assign(now, state), empty: 'None collected yet.' });
   return [head('Indicators of compromise', button('Download as CSV', () => { location.href = '/api/ransom/iocs.csv' + query({ q: now.q, type: now.type, group: now.group }); })),
-    h('p', { class: 'lead' }, 'Technical traces of attacks, such as fingerprints of malware files. Give the list to a firewall or virus scanner to look for them. Without a Ransomware.live key only fingerprints written in YARA rules are found.'), list.el];
+    h('p', { class: 'lead' }, 'Technical traces of attacks, such as fingerprints of malware files. Give the list to a firewall or virus scanner to look for them. Without a Ransomware.live key only fingerprints written in YARA rules are found.'), list.el, OWN_USE()];
 }
 
 // --- alerts ---

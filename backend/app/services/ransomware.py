@@ -18,6 +18,7 @@ from .alerts import Item, raise_alerts
 
 PRO = "https://api-pro.ransomware.live"
 FREE = "https://api.ransomware.live/v2"
+MIN_INTERVAL = timedelta(minutes=30)  # its terms: data is cached that long, do not ask more often
 HISTORY_MONTHS = 13  # a full year back always touches 13 calendar months
 
 
@@ -225,7 +226,10 @@ def _forget_months_since(db: Session, last: datetime | None) -> None:
 def run(db: Session) -> str:
     """Hourly: what is new. Older months are added in the background by groups.collect."""
     row = db.get(Setting, "ransom_last_ok")
-    _forget_months_since(db, datetime.fromisoformat(row.value) if row else None)
+    last = datetime.fromisoformat(row.value) if row else None
+    if last and now() - last < MIN_INTERVAL:
+        return "Already up to date: Ransomware.live has new data every 30 minutes at most"
+    _forget_months_since(db, last)
     with Api(get_setting(db, "ransomware_live_key")) as api:
         if api.pro:
             new = sum(load_month(db, api, y, m) for y, m in _months(now(), 2 if now().day <= 2 else 1))

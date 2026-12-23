@@ -13,8 +13,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db, now
 from ..models import CVE, CVEProduct, IoC, Product, RansomFile, RansomGroup, RansomVictim, User, VictimRule
 from ..security import audit, current_user, get_setting
-from ..services.groups import activity, fetch_group
-from ..services.ransomware import Api
+from ..services.groups import activity
 from .common import Page, dump, owned, paginate
 
 router = APIRouter(prefix="/api/ransom")
@@ -141,20 +140,12 @@ def group(name: str, user: User = Depends(current_user), db: Session = Depends(g
 
 @router.post("/groups/{name}/refresh")
 def refresh(name: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """With a key the details are fetched right away. The free API is too slow for that, so the worker does it next."""
+    """Asks the worker to fetch this group next. Visitors never trigger a request to Ransomware.live themselves:
+    its terms do not allow passing on the queries of your users."""
     g = _group(db, name)
-    key = get_setting(db, "ransomware_live_key")
-    if _detail(db, g, user)["outdated"]:
-        if key:
-            try:
-                with Api(key) as api:
-                    fetch_group(db, g, api)
-            except Exception as e:
-                db.rollback()
-                raise HTTPException(502, f"Could not fetch group details: {e}") from e
-        elif g.wanted_at is None:
-            g.wanted_at = now()
-            db.commit()
+    if g.wanted_at is None and _detail(db, g, user)["outdated"]:
+        g.wanted_at = now()
+        db.commit()
     return _detail(db, g, user)
 
 

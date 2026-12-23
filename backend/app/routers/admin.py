@@ -134,6 +134,10 @@ def put_settings(body: SettingsIn, user: User = Depends(security.admin_user), db
         raise HTTPException(422, "Without encryption the email password could be read on the way. Choose STARTTLS or TLS.")
     changed = []
     for key, value in body.model_dump().items():
+        if key in security.API_KEYS and value:
+            value = value.strip()
+            if not value.isascii() or not value.isprintable() or " " in value:
+                raise HTTPException(422, "That does not look like an API key. Copy only the key itself, without spaces.")
         if value is not None and str(value) != security.get_setting(db, key):
             security.set_setting(db, key, str(value))
             changed.append(key)
@@ -151,7 +155,7 @@ def test_email(user: User = Depends(security.admin_user), db: Session = Depends(
     try:
         send_mail(db, to, "[CTI] Test email", "Email delivery works.", "<p>Email delivery works.</p>")
     except Exception as e:
-        raise HTTPException(502, explain(e)) from e
+        raise HTTPException(502, security.redact(db, explain(e))) from e
     return {"sent_to": to}
 
 

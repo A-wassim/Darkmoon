@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..db import now
 from ..models import Alert, NotificationLog, User
-from ..security import get_setting
+from ..security import get_setting, redact
 
 RETRY_MINUTES = [1, 5, 15, 60, 240]
 WAIT_DAYS = 7  # how long an alert waits for email to be set up; older news is not worth sending
@@ -112,7 +112,7 @@ def send_pending(db: Session) -> str | None:
         try:
             send_mail(db, to, *render(alerts, get_setting(db, "public_url")))
         except Exception as e:
-            error = explain(e)
+            error = redact(db, explain(e))
         for a in alerts:
             a.email_attempts += 1
             if not error:

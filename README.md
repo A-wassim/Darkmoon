@@ -45,6 +45,14 @@ The overview shows who is attacking, where and in which industries. A group's pa
 
 Without a key, Ransomware.live allows one request a minute. The last 12 months of victims therefore need about 15 minutes on the first start, and the YARA rules of all groups about 8 hours, the most active groups first. This continues where it stopped after a restart. Opening a group moves it to the front.
 
+### Rules for Ransomware.live data
+
+The platform is built to respect the [Ransomware.live terms](https://www.ransomware.live/api). It asks for news once an hour and never more than every 30 minutes, keeps a local copy, and answers all searches from that copy. Your part:
+
+- Use your own key, and only one. Never put it in Git or share it.
+- Do not publish the data: no database, CSV export, YARA or note collection, and no screenshots full of victims.
+- Give accounts only to people in your own organisation. Do not run it as a public website or offer its data to others as a service.
+
 ### API keys
 
 All optional. Enter them under **Settings → Data sources**. They are stored encrypted, never in a file you might commit.

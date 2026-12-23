@@ -53,7 +53,8 @@ def _fernet() -> Fernet:
     return Fernet(path.read_bytes())
 
 
-SECRET_KEYS = {"smtp_password", "ransomware_live_key", "hibp_key"}
+API_KEYS = {"ransomware_live_key", "hibp_key"}  # never contain spaces, but are often pasted with one
+SECRET_KEYS = API_KEYS | {"smtp_password"}
 DEFAULTS = {
     "smtp_host": "", "smtp_port": "587", "smtp_tls": "starttls", "smtp_user": "", "smtp_password": "",
     "smtp_from": "", "public_url": "http://localhost:8000", "retention_days": "90",
@@ -65,7 +66,19 @@ def get_setting(db: Session, key: str) -> str:
     row = db.get(Setting, key)
     if row is None or not row.value:
         return DEFAULTS.get(key, "")
-    return _fernet().decrypt(row.value.encode()).decode() if key in SECRET_KEYS else row.value
+    if key not in SECRET_KEYS:
+        return row.value
+    value = _fernet().decrypt(row.value.encode()).decode()
+    return value.strip() if key in API_KEYS else value
+
+
+def redact(db: Session, text: str) -> str:
+    """Removes saved secrets from a text before it is stored, shown or logged. Libraries put them in error messages."""
+    for key in SECRET_KEYS:
+        value = get_setting(db, key).strip()
+        if len(value) >= 4:
+            text = text.replace(value, "[hidden]")
+    return text
 
 
 def set_setting(db: Session, key: str, value: str) -> None:

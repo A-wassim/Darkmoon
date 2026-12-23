@@ -3,12 +3,14 @@ import fcntl
 import logging
 import signal
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from . import config
 from .db import SessionLocal, now
 from .models import JobRun
+from .security import redact
 from .services import darkweb, groups, matching, notify, ransomware
 
 log = logging.getLogger("cti.worker")
@@ -63,9 +65,9 @@ def execute(name: str) -> None:
         try:
             message, ok = func(db), True
         except Exception as e:
-            log.exception("job %s failed", name)
             db.rollback()
-            message, ok = f"{type(e).__name__}: {e}"[:1000], False
+            log.error("job %s failed\n%s", name, redact(db, traceback.format_exc()))
+            message, ok = redact(db, f"{type(e).__name__}: {e}")[:1000], False
         if message is None:  # nothing was due
             return
         log.info("job %s: %s", name, message)

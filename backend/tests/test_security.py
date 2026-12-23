@@ -3,6 +3,9 @@ import time
 
 import pytest
 
+from app import worker
+from app.models import JobRun, Setting
+from app.security import _fernet, get_setting, set_setting
 from app.services import darkweb, groups, ransomware
 
 
@@ -48,3 +51,27 @@ def test_slow_page_is_given_up(monkeypatch):
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Drip()))))
     with pytest.raises(darkweb.FetchError, match="too long"):
         darkweb._get("http://x.onion/")
+
+
+def test_secrets_never_reach_messages_or_logs(db, monkeypatch, caplog):
+    set_setting(db, "ransomware_live_key", "topsecret-key")
+    set_setting(db, "smtp_password", "hunter22")
+    db.commit()
+
+    def broken(db):
+        raise ValueError("Illegal header value b' topsecret-key' hunter22")
+    monkeypatch.setitem(worker.JOBS, "groups", (broken, None))
+    worker.execute("groups")
+    message = db.get(JobRun, "groups").message
+    assert message == "ValueError: Illegal header value b' [hidden]' [hidden]"
+    assert "job groups failed" in caplog.text and "topsecret" not in caplog.text and "hunter22" not in caplog.text
+
+
+def test_key_pasted_with_spaces(db, make_user, client_for):
+    c = client_for(make_user("a@example.com", "admin"))
+    assert c.put("/api/settings", json={"hibp_key": "two words"}).status_code == 422
+    assert c.put("/api/settings", json={"hibp_key": " abc-123 \n"}).status_code == 200
+    assert get_setting(db, "hibp_key") == "abc-123"
+    db.merge(Setting(key="ransomware_live_key", value=_fernet().encrypt(b" old-key ").decode()))  # saved before this was checked
+    db.commit()
+    assert get_setting(db, "ransomware_live_key") == "old-key"

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from .. import config
 from ..db import now
 from ..models import Alert, Finding, Indicator, RansomVictim, WatchedPage
-from ..security import get_setting
+from ..security import get_setting, redact
 from .alerts import Item, raise_alerts
 
 log = logging.getLogger("cti.darkweb")
@@ -298,7 +298,7 @@ def run_due(db: Session) -> str | None:
                 except Exception as e:
                     db.rollback()
                     log.warning("indicator %s: %s", ind.id, type(e).__name__)
-                    errors.append(str(e)[:200])
+                    errors.append(redact(db, str(e))[:200])
             ind.last_error = "; ".join(errors)
             ind.last_checked = now()
             ind.next_run = now() + INTERVALS[ind.schedule]

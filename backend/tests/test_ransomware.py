@@ -129,6 +129,27 @@ def test_long_break_reloads_months(db, monkeypatch):
     assert ransomware.missing_months(db) == months[:2]
 
 
+def test_terms_of_use(db, make_user, client_for, monkeypatch):
+    """Not more than every 30 minutes, and never because a visitor clicked something."""
+    set_setting(db, "ransomware_live_key", "k")
+    group(db)
+    seen = []
+    c = client_for(make_user("a@example.com", "admin"))
+    fake_api(monkeypatch, {"/victims/": [], "/groups": []}, seen)
+    assert "0 new victims" in ransomware.run(db)
+    used = len(seen)
+    assert used and "Already up to date" in ransomware.run(db)
+    for path in ("groups/akira", "groups", "victims?q=x", "files", "iocs?q=x", "dashboard"):
+        assert c.get(f"/api/ransom/{path}").status_code == 200
+    assert c.post("/api/ransom/groups/akira/refresh").json()["outdated"]
+    assert c.post("/api/jobs/ransomware/run").status_code == 200
+    assert len(seen) == used
+    db.get(Setting, "ransom_last_ok").value = (now() - timedelta(minutes=31)).isoformat()
+    db.commit()
+    ransomware.run(db)
+    assert len(seen) > used
+
+
 def test_activity_figures(db):
     victims(db, 3)
     victims(db, 1, country="", industry="")
