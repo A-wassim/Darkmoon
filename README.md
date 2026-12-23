@@ -16,7 +16,7 @@ After that, start it with `./run.sh`. To use another port: `PORT=9000 ./run.sh`.
 
 ## Stop
 
-Press `Ctrl+C` in the terminal where it runs and wait for "Stopped." It finishes running jobs first.
+Press `Ctrl+C` in the terminal where it runs and wait for "Stopped." It finishes running jobs first, for two minutes at most.
 
 Only one copy can run at a time. If the worker or the website crashes, the other one stops too and the terminal says so.
 

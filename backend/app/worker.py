@@ -2,7 +2,7 @@
 import fcntl
 import logging
 import signal
-import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
@@ -83,13 +83,14 @@ def main() -> None:
     lock = lock_worker()
     if lock is None:
         raise SystemExit("The platform is already running with this data folder. Stop it first.")
-    stop = threading.Event()
+    # A plain flag, not a threading.Event: a second signal during Event.set() would lock up for good.
+    stop = []
     for s in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(s, lambda *_: stop.set())
+        signal.signal(s, lambda *_: stop.append(True))
     running = {}
     log.info("worker started")
     with ThreadPoolExecutor(len(JOBS)) as pool:
-        while not stop.is_set():
+        while not stop:
             try:
                 with SessionLocal() as db:
                     due = [n for n, (_, every) in JOBS.items() if is_due(db.get(JobRun, n), every)]
@@ -98,7 +99,9 @@ def main() -> None:
                         running[name] = pool.submit(execute, name)
             except Exception:
                 log.exception("scheduler tick failed")
-            stop.wait(TICK_SECONDS)
+            wake = time.monotonic() + TICK_SECONDS
+            while not stop and time.monotonic() < wake:
+                time.sleep(0.3)
         log.info("stopping after current jobs finish")
     lock.close()
 

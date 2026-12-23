@@ -38,7 +38,13 @@ code=0
 wait -n "$worker" "$web" || code=$?
 [ -n "$stopping" ] || echo "The worker or the web server stopped unexpectedly. Shutting down." >&2
 kill "$worker" "$web" 2>/dev/null || true
-while kill -0 "$worker" 2>/dev/null || kill -0 "$web" 2>/dev/null; do wait "$worker" "$web" || true; done
+echo "Stopping. A running job may need a moment to finish..."
+for _ in $(seq 240); do
+  kill -0 "$worker" 2>/dev/null || kill -0 "$web" 2>/dev/null || break
+  sleep 0.5 || true
+done
+kill -9 "$worker" "$web" 2>/dev/null || true  # after two minutes; the database undoes anything half done
+wait 2>/dev/null || true
 [ -z "$stopping" ] || { echo "Stopped."; exit 0; }
 [ "$code" -ne 0 ] || code=1
 exit "$code"
