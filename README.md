@@ -1,0 +1,93 @@
+# Darkmoon CTI
+
+A self-hosted threat intelligence platform. It watches for your company in breach data and ransomware leak sites, matches new CVEs to the software you run, and alerts you in the app and by email.
+
+## Start
+
+You need Linux and Python 3.12. Nothing else: no Docker, Node or database server.
+
+```bash
+./run.sh you@example.com
+```
+
+The first start installs the dependencies, creates the database and prints a password for your admin account. Open <http://localhost:8000>, sign in, and change the password under **My account**. The first CVE import takes a minute or more; products are matched when it finishes.
+
+After that, start it with `./run.sh`. To use another port: `PORT=9000 ./run.sh`.
+
+## Stop
+
+Press `Ctrl+C` in the terminal where it runs and wait for "Stopped." It finishes running jobs first.
+
+Only one copy can run at a time. If the worker or the website crashes, the other one stops too and the terminal says so.
+
+## First steps
+
+1. **Products → Add product.** Pick a suggestion when one appears, and set your version.
+2. **Indicators → Add indicator.** Start with your company domain.
+3. **Settings** (admin): add the email server, then press **Send test email**. Alerts created before this are not emailed.
+
+### API keys
+
+All optional. Enter them under **Settings → Data sources**. They are stored encrypted, never in a file you might commit.
+
+| Key | What it adds |
+|---|---|
+| Ransomware.live (free) | Ransom notes and indicators of compromise |
+| Have I Been Pwned (paid) | Checking email addresses |
+
+## Back up and restore
+
+Backups are safe to make while the platform runs. Run these from the `backend` folder:
+
+```bash
+cd backend
+../.venv/bin/python -m app.manage backup
+```
+
+This makes a folder such as `backups/cti-20261223-180000-000000`. Keep it private: it holds your data and the key that decrypts your saved passwords. Copy it to another disk to survive a disk failure.
+
+To restore, stop the platform first:
+
+```bash
+../.venv/bin/python -m app.manage restore ../backups/cti-20261223-180000-000000
+```
+
+It checks the backup, asks for confirmation, and saves your current data as another backup before replacing it.
+
+## Other commands
+
+Run these from the `backend` folder too.
+
+| Task | Command |
+|---|---|
+| New password for an admin, or a new admin | `../.venv/bin/python -m app.manage create-admin you@example.com` |
+| Update the database structure (`run.sh` does this) | `../.venv/bin/python -m app.manage migrate` |
+| Install the test tools, once | `../.venv/bin/pip install -r requirements-dev.txt` |
+| Run the tests (they use a temporary database) | `../.venv/bin/python -m pytest` |
+
+Logs appear in the terminal. To keep them as well: `./run.sh 2>&1 | tee darkmoon.log`. Job results and the activity log are under **System**.
+
+## Options
+
+Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.sh`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8000` | Web port |
+| `NVD_YEARS` | last year and this year | CVE years to load. Older CVEs are missed unless you add their years. |
+| `DATA_DIR` | `data` | Where the database and key are kept |
+| `DATABASE_URL` | SQLite in `DATA_DIR` | Use PostgreSQL instead |
+| `TOR_PROXY` | `socks5h://127.0.0.1:9050` | Tor, needed only for `.onion` pages |
+| `SESSION_HOURS` | `12` | How long a login lasts |
+
+## Docker (not tested yet)
+
+`docker-compose.yml` describes a PostgreSQL setup behind HTTPS. It has never been run, so do not rely on it yet. It starts with its own empty database and does not use the one in `data/`.
+
+## Limits
+
+- Not tested against the real service: Ransomware.live with a key, Have I Been Pwned email lookup, a real email server, Tor.
+- There is no two-factor login. Keep the platform on your own machine or a trusted network.
+- Ahmia is not used, because its robots.txt forbids automated searches.
+
+How it works inside: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
