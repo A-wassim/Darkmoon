@@ -22,8 +22,10 @@ A self-hosted threat intelligence platform for small security teams. It watches 
 
 ## Install
 
+Copy the repository address from the green **Code** button on GitHub and use it in place of `REPOSITORY-ADDRESS`:
+
 ```bash
-git clone https://github.com/YOUR-USERNAME/YOUR-REPOSITORY.git darkmoon
+git clone REPOSITORY-ADDRESS darkmoon
 cd darkmoon
 ```
 
@@ -194,7 +196,7 @@ Their terms apply to you when you use the platform.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Run the tests before you open one. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+Bug reports and pull requests are welcome. Run the tests before you open one, and never include API keys or data from your own installation.
 
 ## Licence
 
