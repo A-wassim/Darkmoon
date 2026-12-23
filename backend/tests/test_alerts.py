@@ -158,3 +158,37 @@ def test_password_never_sent_unencrypted(make_user, client_for):
     body = {"smtp_host": "mail.example.com", "smtp_tls": "none", "smtp_user": "me"}
     assert c.put("/api/settings", json=body).status_code == 422
     assert c.put("/api/settings", json=body | {"smtp_host": "localhost"}).status_code == 200
+
+
+@pytest.mark.parametrize("problem,words", [(smtplib.SMTPServerDisconnected("Connection unexpectedly closed"), "refused the username or password"),
+                                           (UnicodeEncodeError("ascii", "s3cret\xa0", 6, 7, "x"), "special character")])
+def test_login_problems_are_named_as_such(db, monkeypatch, problem, words):
+    class Fake:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def starttls(self, context):
+            pass
+
+        def login(self, *a):
+            raise problem
+    monkeypatch.setattr(smtplib, "SMTP", Fake)
+    for k, v in {"host": "smtp.gmail.com", "from": "x@gmail.com", "user": "x@gmail.com", "password": "s3cret\xa0"}.items():
+        set_setting(db, f"smtp_{k}", v)
+    db.commit()
+    with pytest.raises(Exception) as e:
+        notify.send_mail(db, "a@example.com", "s", "t", "h")
+    assert words in notify.explain(e.value) and "s3cret" not in notify.explain(e.value)
+
+
+def test_gmail_needs_the_full_address(make_user, client_for):
+    c = client_for(make_user("a@example.com", "admin"))
+    body = {"smtp_host": "smtp.gmail.com", "smtp_user": "Chat"}
+    assert "full email address" in c.put("/api/settings", json=body).json()["detail"]
+    assert c.put("/api/settings", json=body | {"smtp_user": "x@gmail.com"}).status_code == 200

@@ -36,7 +36,12 @@ def send_mail(db: Session, to: str, subject: str, text: str, html: str) -> None:
         if cfg["tls"] == "starttls":
             smtp.starttls(context=tls)
         if cfg["user"]:
-            smtp.login(cfg["user"], cfg["password"])
+            try:
+                smtp.login(cfg["user"], cfg["password"])
+            except smtplib.SMTPServerDisconnected as e:  # how Gmail answers some wrong logins
+                raise smtplib.SMTPAuthenticationError(535, b"The server hung up during login") from e
+            except UnicodeEncodeError as e:  # its text would contain the password
+                raise ValueError("The email username or password contains a special character. Type it again instead of pasting it") from e
         smtp.send_message(msg)
 
 
@@ -47,7 +52,8 @@ def is_configured(db: Session) -> bool:
 def explain(e: Exception) -> str:
     """The usual mail problems in plain words, with the technical text after it."""
     if isinstance(e, smtplib.SMTPAuthenticationError):
-        hint = "The mail server refused the username or password. Gmail and similar services need an app password"
+        hint = ("The mail server refused the username or password. The username is usually your full email address. "
+                "Gmail and similar services need an app password instead of your normal one")
     elif isinstance(e, ssl.SSLCertVerificationError):
         hint = "The mail server's security certificate is not trusted"
     elif isinstance(e, ssl.SSLError):

@@ -105,6 +105,9 @@ def clear_alerts(user: User = Depends(security.current_user), db: Session = Depe
 
 
 # --- settings ---
+NEED_ADDRESS = {"smtp.gmail.com", "smtp-mail.outlook.com", "smtp.office365.com", "smtp.mail.yahoo.com", "smtp.mail.me.com"}
+
+
 class SettingsIn(BaseModel):
     smtp_host: str = Field("", max_length=253)
     smtp_port: int = Field(587, ge=1, le=65535)
@@ -132,6 +135,8 @@ def get_settings(user: User = Depends(security.admin_user), db: Session = Depend
 def put_settings(body: SettingsIn, user: User = Depends(security.admin_user), db: Session = Depends(get_db)):
     if body.smtp_tls == "none" and body.smtp_user and body.smtp_host not in ("localhost", "127.0.0.1"):
         raise HTTPException(422, "Without encryption the email password could be read on the way. Choose STARTTLS or TLS.")
+    if body.smtp_user and "@" not in body.smtp_user and body.smtp_host.strip().lower() in NEED_ADDRESS:
+        raise HTTPException(422, "The username for this mail server is your full email address, for example name@gmail.com.")
     changed = []
     for key, value in body.model_dump().items():
         if key in security.API_KEYS and value:

@@ -576,7 +576,7 @@ async function account() {
 async function settings() {
   const s = await api('/settings');
   const secrets = ['smtp_password', 'ransomware_live_key', 'hibp_key'];
-  const secret = (name, text, hint) => ({ name, label: text, type: 'password', autocomplete: 'off', placeholder: s[name] ? 'Saved. Type to replace.' : 'Not set', hint });
+  const secret = (name, text, hint) => ({ name, label: text, type: 'password', autocomplete: 'new-password', placeholder: s[name] ? 'Saved. Type to replace.' : 'Not set', hint });
   const plain = Object.fromEntries(Object.entries(s).filter(([k]) => !secrets.includes(k)));
   const save = async v => {
     const body = { ...plain, ...v };
@@ -590,7 +590,7 @@ async function settings() {
     h('section', { class: 'panel' }, h('h2', {}, 'Email server'), inlineForm([
       { name: 'smtp_host', label: 'Server', placeholder: 'smtp.gmail.com', hint: 'Your email provider lists this under SMTP. For Gmail it is smtp.gmail.com with port 587 and STARTTLS.' }, { name: 'smtp_port', label: 'Port', type: 'number', min: 1, max: 65535 },
       { name: 'smtp_tls', label: 'Encryption', type: 'select', options: [['starttls', 'STARTTLS'], ['ssl', 'TLS'], ['none', 'None']] },
-      { name: 'smtp_from', label: 'Sender address', type: 'email' }, { name: 'smtp_user', label: 'Username', autocomplete: 'off' }, secret('smtp_password', 'Password', 'Gmail and many others need an app password here, made in your account\'s security settings. Your normal password will not work.'),
+      { name: 'smtp_from', label: 'Sender address', type: 'email' }, { name: 'smtp_user', label: 'Username', autocomplete: 'off', placeholder: 'name@gmail.com', hint: 'Usually your full email address' }, secret('smtp_password', 'Password', 'Gmail and many others need an app password here, made in your account\'s security settings. Your normal password will not work.'),
       { name: 'public_url', label: 'Address of this platform', hint: 'Used for links in emails' },
     ], plain, 'Save', save), h('p', {}), h('div', { class: 'row' },
       button('Send test email', async () => { const r = await api('/settings/test-email', { method: 'POST' }); toast(`Sent to ${r.sent_to}`); }))),
