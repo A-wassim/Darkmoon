@@ -16,7 +16,7 @@ A self-hosted threat intelligence platform. It tells you which new vulnerabiliti
 Needs Linux and Python 3.12.
 
 ```bash
-git clone REPOSITORY-ADDRESS darkmoon
+git clone https://github.com/A-wassim/Darkmoon.git darkmoon
 cd darkmoon
 ./run.sh you@example.com
 ```
