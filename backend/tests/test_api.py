@@ -69,22 +69,77 @@ def test_users_are_isolated(db, make_user, client_for):
     assert ca.post("/api/indicators", json={"type": "email", "value": "nope"}).status_code == 422
 
 
+def add_cve(db, id_="CVE-2026-1"):
+    db.add(CVE(id=id_, summary="Bad <b>bug</b>", cvss=9.1, severity="critical", published=now(), modified=now(), references=[]))
+    db.flush()
+    db.add(CpeRange(cve_id=id_, vendor="f5", product="nginx", version="*", update="*", end_excl="1.25"))
+    db.commit()
+
+
 def test_product_vuln_flow(db, make_user, client_for):
     c = client_for(make_user("a@example.com"))
-    db.add(CVE(id="CVE-2026-1", summary="Bad <b>bug</b>", cvss=9.1, severity="critical", published=now(), modified=now(), references=[]))
-    db.flush()
-    db.add(CpeRange(cve_id="CVE-2026-1", vendor="f5", product="nginx", version="*", update="*", end_excl="1.25"))
-    db.commit()
+    other = client_for(make_user("b@example.com"))
+    add_cve(db)
     assert c.get("/api/cpe-suggest?q=ngi").json() == [{"vendor": "f5", "product": "nginx", "cves": 1}]
-    p = c.post("/api/products", json={"vendor": "f5", "name": "nginx", "version": "1.24"}).json()
-    v = c.get("/api/vulns?q=BUG&sort=epss").json()
-    assert v["total"] == 1 and v["items"][0]["matched_on"] == "name: f5/nginx < 1.25"
-    assert c.get("/api/dashboard").json()["open_cves"] == 1
-    assert c.patch(f"/api/vulns/{v['items'][0]['link_id']}", json={"status": "fixed"}).status_code == 200
+    p = c.post("/api/products", json={"vendor": "f5", "name": "nginx", "version": "1.24", "importance": "critical"}).json()
+    v = c.get("/api/vulns?q=BUG").json()
+    assert v["total"] == 1 and v["items"][0]["matched_on"] == "f5 nginx, versions before 1.25" and v["items"][0]["priority"] == 46
+    assert c.get("/api/vulns?confidence=possible").json()["total"] == 0
+    dash = c.get("/api/dashboard").json()
+    assert (dash["open_cves"], dash["possible_cves"], len(dash["top_cves"])) == (1, 0, 1)
+    ids = [v["items"][0]["link_id"]]
+
+    def decide(client=c, **kw):
+        return client.post("/api/vulns/decide", json={"ids": ids} | kw).status_code
+    assert decide(other, decision="fixed") == 404
+    assert decide(decision="accepted") == 422  # a reason is needed
+    assert decide(decision="accepted", note="x", review_by="2020-01-01") == 422
+    assert decide(decision="accepted", note="behind a firewall", review_by="2099-01-01") == 200
+    link = c.get("/api/cves/cve-2026-1").json()["links"][0]
+    assert (link["status"], link["reason"], link["review_by"][:10]) == ("accepted", "behind a firewall", "2099-01-01")
+    assert decide(decision="fixed") == 200
     assert c.get("/api/vulns").json()["total"] == 0 and c.get("/api/vulns?status=fixed").json()["total"] == 1
-    assert c.get("/api/cves/cve-2026-1").json()["links"][0]["status"] == "fixed"
+    detail = c.get("/api/cves/cve-2026-1").json()
+    assert [x["action"] for x in detail["history"]] == ["fixed", "accepted"] and detail["links"][0]["review_by"] is None
+    assert other.get("/api/cves/cve-2026-1").json()["history"] == []
+    decide(decision="open")
     c.put(f"/api/products/{p['id']}", json={"vendor": "f5", "name": "nginx", "version": "1.26"})
+    assert c.get("/api/cves/cve-2026-1").json()["links"][0]["status"] == "fixed"  # upgrading is enough
     assert c.delete(f"/api/products/{p['id']}").status_code == 200
+
+
+def test_add_a_missed_cve_by_hand(db, make_user, client_for):
+    c, other = client_for(make_user("a@example.com")), client_for(make_user("b@example.com"))
+    add_cve(db)
+    p = c.post("/api/products", json={"name": "webserver", "version": "1"}).json()
+    body = {"product_id": p["id"]}
+    assert other.post("/api/cves/CVE-2026-1/link", json=body).status_code == 404
+    assert c.post("/api/cves/CVE-2026-1/link", json=body).status_code == 201
+    assert c.post("/api/cves/CVE-2026-1/link", json=body).status_code == 409
+    c.put(f"/api/products/{p['id']}", json={"name": "webserver", "version": "2"})
+    assert c.get("/api/vulns?confidence=confirmed").json()["total"] == 1
+
+
+def test_product_names_api(db, make_user, client_for):
+    c, other = client_for(make_user("a@example.com")), client_for(make_user("b@example.com"))
+    add_cve(db)
+    db.add(CpeRange(cve_id="CVE-2026-1", vendor="f5", product="nginx_plus", version="*", update="*", end_excl="30"))
+    db.commit()
+    p = c.post("/api/products", json={"vendor": "f5", "name": "nginx", "version": "1.26"}).json()
+    url = f"/api/products/{p['id']}/names"
+    assert c.get(url).json() == [{"name": "f5/nginx_plus", "cves": 1, "chosen": False}]
+    assert other.get(url).status_code == 404 and other.put(url, json={"names": []}).status_code == 404
+    assert c.put(url, json={"names": ["x/y"]}).status_code == 422
+    assert c.put(url, json={"names": ["f5/nginx_plus"]}).json()["also"] == ["f5/nginx_plus"]
+    assert c.get("/api/vulns?confidence=confirmed").json()["total"] == 1
+    renamed = c.put(f"/api/products/{p['id']}", json={"vendor": "f5", "name": "big-ip", "version": "1"}).json()
+    assert renamed["also"] == [] and c.get("/api/vulns").json()["total"] == 0
+
+
+def test_purl_is_checked(make_user, client_for):
+    c = client_for(make_user("a@example.com"))
+    for bad in ("django", "pkg:generic/openssl@1.1.1"):
+        assert c.post("/api/products", json={"name": "x", "purl": bad}).status_code == 422
 
 
 def test_settings_encrypt_and_hide_secrets(db, make_user, client_for):

@@ -22,9 +22,21 @@ Only one copy can run at a time. If the worker or the website crashes, the other
 
 ## First steps
 
-1. **Products → Add product.** Pick a suggestion when one appears, and set your version.
+1. **Products → Add product.** Pick a suggestion when one appears. Set your exact version and what it runs on: this is what makes matches accurate. If you are asked about other names, tick the ones you use.
 2. **Indicators → Add indicator.** Start with your company domain.
 3. **Settings** (admin): add the email server, then press **Send test email**. Alerts created before this are not emailed.
+
+### Working with CVEs
+
+| Word | Meaning |
+|---|---|
+| Confirmed | Product, vendor, version and system all fit |
+| Possible | Something is unclear. The reason is shown, and often you can fix it for all CVEs at once by completing the product |
+| Priority | What to fix first, 0 to 100: severity (40), known exploited (25), exploit likelihood (25), importance of the product (10). Possible matches rank 10 lower |
+
+Open a CVE to decide: it affects us, it does not, fixed, accept the risk (with a reason and an optional review date), or ignore. To decide on many at once, tick them in the list. Every decision is kept in the history.
+
+After you update software, change its version under **Products**. CVEs that no longer apply are marked fixed. If an accepted risk gets worse or its review date arrives, you get an alert.
 
 ### API keys
 
@@ -54,6 +66,8 @@ To restore, stop the platform first:
 
 It checks the backup, asks for confirmation, and saves your current data as another backup before replacing it.
 
+When an update changes the database structure, `run.sh` makes a backup in `backups/` by itself first.
+
 ## Other commands
 
 Run these from the `backend` folder too.
@@ -76,6 +90,7 @@ Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.
 | `PORT` | `8000` | Web port |
 | `NVD_YEARS` | last year and this year | CVE years to load. Older CVEs are missed unless you add their years. |
 | `DATA_DIR` | `data` | Where the database and key are kept |
+| `BACKUP_DIR` | `backups` | Where backups are saved |
 | `DATABASE_URL` | SQLite in `DATA_DIR` | Use PostgreSQL instead |
 | `TOR_PROXY` | `socks5h://127.0.0.1:9050` | Tor, needed only for `.onion` pages |
 | `SESSION_HOURS` | `12` | How long a login lasts |
@@ -87,6 +102,7 @@ Set these as environment variables, for example `NVD_YEARS=2022,2023,2024 ./run.
 ## Limits
 
 - Not tested against the real service: Ransomware.live with a key, Have I Been Pwned email lookup, a real email server, Tor.
+- CVE data goes back to the start of last year, except for products with a PURL, whose older CVEs are fetched one by one.
 - There is no two-factor login. Keep the platform on your own machine or a trusted network.
 - Ahmia is not used, because its robots.txt forbids automated searches.
 

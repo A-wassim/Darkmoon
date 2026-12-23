@@ -12,13 +12,14 @@ from .. import security
 from ..db import get_db, now
 from ..models import (CVE, Alert, AuditLog, CVEProduct, Finding, Indicator, JobRun, LoginSession, NotificationLog,
                       Product, RansomVictim, User)
+from ..services.matching import priority
 from ..services.notify import send_mail
 from ..validation import Email, OptionalEmail
 from .common import Page, dump, owned, paginate
 from .ransom import victims_per_day
 
 router = APIRouter(prefix="/api")
-JOB_NAMES = ("cve", "ransomware", "indicators", "email", "retention")
+JOB_NAMES = ("cve", "older_cves", "ransomware", "indicators", "email", "retention")
 
 
 # --- dashboard and inbox (every user) ---
@@ -28,16 +29,18 @@ def dashboard(user: User = Depends(security.current_user), db: Session = Depends
         return db.scalar(select(func.count()).select_from(stmt.subquery()))
     vulns = (select(CVE.id).join(CVEProduct).join(Product)
              .where(Product.user_id == user.id, CVEProduct.status == "open").distinct())
+    sure = CVEProduct.confidence == "confirmed"
     top = db.execute(select(CVE, Product).join(CVEProduct, CVEProduct.cve_id == CVE.id)
                      .join(Product, Product.id == CVEProduct.product_id)
-                     .where(Product.user_id == user.id, CVEProduct.status == "open")
-                     .order_by(CVE.kev.desc(), CVE.epss.desc().nulls_last(), CVE.cvss.desc().nulls_last()).limit(6)).all()
+                     .where(Product.user_id == user.id, CVEProduct.status == "open", sure)
+                     .order_by(priority().desc(), CVEProduct.id.desc()).limit(6)).all()
     mine = select(Finding, Indicator).join(Indicator).where(Indicator.user_id == user.id, Finding.status == "new")
     return {
         "indicators": count(select(Indicator.id).where(Indicator.user_id == user.id, Indicator.active)),
         "new_findings": count(select(Finding.id).join(Indicator).where(Indicator.user_id == user.id, Finding.status == "new")),
         "products": count(select(Product.id).where(Product.user_id == user.id, Product.active)),
-        "open_cves": count(vulns), "kev_cves": count(vulns.where(CVE.kev)),
+        "open_cves": count(vulns.where(sure)), "possible_cves": count(vulns.where(~sure)),
+        "kev_cves": count(vulns.where(sure, CVE.kev)),
         "victims_week": count(select(RansomVictim.id).where(RansomVictim.discovered >= now() - timedelta(days=7))),
         "top_cves": [dump(c, "references") | {"product": p.name} for c, p in top],
         "recent_findings": [dump(f, "content_hash") | {"indicator": i.value}

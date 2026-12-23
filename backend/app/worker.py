@@ -9,14 +9,15 @@ from datetime import timedelta
 from . import config
 from .db import SessionLocal, now
 from .models import JobRun
-from .services import cve, darkweb, notify, ransomware
+from .services import darkweb, matching, notify, ransomware
 
 log = logging.getLogger("cti.worker")
 TICK_SECONDS = 10
 RETRY = timedelta(minutes=30)
 # name -> (function, interval). None means every tick; the function decides whether anything is due.
 JOBS = {
-    "cve": (cve.run, timedelta(hours=24)),
+    "cve": (matching.run, timedelta(hours=24)),
+    "older_cves": (matching.lookup_missing, None),
     "ransomware": (ransomware.run, timedelta(hours=1)),
     "indicators": (darkweb.run_due, None),
     "email": (notify.send_pending, None),

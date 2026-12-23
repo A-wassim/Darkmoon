@@ -1,11 +1,13 @@
-"""NVD / EPSS / KEV ingestion and matching CVEs to the product inventory."""
+"""NVD / EPSS / KEV ingestion. Matching to products is in matching.py."""
 import csv
 import gzip
 import io
 import logging
 import re
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
 import httpx
 import ijson
@@ -14,16 +16,22 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..db import now
-from ..models import CVE, CpeRange, CVEProduct, Product, Setting
-from .alerts import RANK, Item, raise_alerts
-from .versions import affects, parse_user_version
+from ..models import CVE, CpeRange, Product, Setting
+from .versions import parse_user_version
 
 log = logging.getLogger("cti.cve")
 
 NVD = "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-{}.json.gz"
 EPSS = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+EPSS_API = "https://api.first.org/data/v1/epss"
+OSV_API = "https://api.osv.dev/v1/query"
 BATCH = 500
+# Raise this when parse_cve changes: stored CVEs are then read again on the next run.
+PARSER = "2"
+
+PLATFORMS = {"windows": "Windows", "linux": "Linux", "macos": "macOS", "android": "Android", "ios": "iPhone or iPad"}
 
 
 # --- parsing ---
@@ -36,7 +44,28 @@ def split_cpe(cpe: str) -> dict | None:
     if len(parts) < 5 or parts[0] != "cpe" or parts[1] != "2.3":
         return None
     parts += ["*"] * (13 - len(parts))
-    return {"vendor": parts[3].lower(), "product": parts[4].lower(), "version": parts[5], "update": parts[6].lower()}
+    return {"part": parts[2], "vendor": parts[3].lower(), "product": parts[4].lower(), "version": parts[5],
+            "update": parts[6].lower(), "target": parts[10].lower()}
+
+
+def platform_of(vendor: str, product: str) -> str:
+    """The platform a CPE stands for, or vendor/product when it is not a common one."""
+    if vendor == "microsoft" and product.startswith("windows"):
+        return "windows"
+    if vendor == "apple" and product in ("macos", "mac_os_x", "mac_os"):
+        return "macos"
+    if vendor == "apple" and product in ("iphone_os", "ipados", "ipad_os", "ios"):
+        return "ios"
+    if vendor == "google" and product == "android":
+        return "android"
+    if product == "linux_kernel" or (vendor, product) in (
+            ("debian", "debian_linux"), ("canonical", "ubuntu_linux"), ("redhat", "enterprise_linux"), ("fedoraproject", "fedora")):
+        return "linux"
+    return f"{vendor}/{product}"
+
+
+_TARGETS = {"windows": "windows", "linux": "linux", "macos": "macos", "mac_os": "macos", "mac_os_x": "macos",
+            "android": "android", "iphone_os": "ios", "ipados": "ios", "ios": "ios"}
 
 
 def _time(text: str) -> datetime:
@@ -55,27 +84,49 @@ def _score(metrics: dict) -> tuple[float | None, str, str]:
     return None, "", ""
 
 
-def _row(vendor, product, version="*", update_="*", start_incl=None, start_excl=None, end_incl=None, end_excl=None):
+def _row(vendor, product, version="*", update_="*", start_incl=None, start_excl=None, end_incl=None, end_excl=None,
+         needs=""):
     clip = lambda s: s[:200] if s else None  # noqa: E731
     return {"vendor": vendor[:200], "product": product[:300], "version": version[:200], "update": update_[:200],
             "start_incl": clip(start_incl), "start_excl": clip(start_excl),
-            "end_incl": clip(end_incl), "end_excl": clip(end_excl)}
+            "end_incl": clip(end_incl), "end_excl": clip(end_excl), "needs": needs}
+
+
+def _needs(conf: dict) -> str:
+    """Platforms that must be present as well ("Chrome AND Android"). Hardware is left out: firmware implies it."""
+    nodes = conf.get("nodes", [])
+    if conf.get("operator") != "AND" and not any(n.get("operator") == "AND" for n in nodes):
+        return ""
+    names = set()
+    for n in nodes:
+        for m in n.get("cpeMatch", []):
+            c = split_cpe(m["criteria"]) if not m.get("vulnerable") else None
+            if c and c["part"] != "h":
+                names.add(platform_of(c["vendor"], c["product"]))
+    kept = ""
+    for name in sorted(names, key=lambda x: (x not in PLATFORMS, x)):
+        if len(kept) + len(name) < 299:
+            kept += ("," if kept else "") + name
+    return kept
 
 
 def _ranges_from_configurations(cve: dict) -> list[dict]:
     out = []
     for conf in cve.get("configurations", []):
+        needs = _needs(conf)
         for node in conf.get("nodes", []):
             for m in node.get("cpeMatch", []):
                 c = split_cpe(m["criteria"]) if m.get("vulnerable") else None
                 if c:
                     out.append(_row(c["vendor"], c["product"], c["version"], c["update"],
                                     m.get("versionStartIncluding"), m.get("versionStartExcluding"),
-                                    m.get("versionEndIncluding"), m.get("versionEndExcluding")))
+                                    m.get("versionEndIncluding"), m.get("versionEndExcluding"),
+                                    needs or _TARGETS.get(c["target"], "")))
     return out
 
 
 _NO_VERSION = {"", "n/a", "unspecified", "unknown", "*", "all", "all versions", "-"}
+_COMMIT = re.compile(r"[0-9a-f]{12,64}")
 _BOUND = re.compile(r"(<=|>=|<|>|=)\s*([^\s,]+)")
 
 
@@ -91,8 +142,10 @@ def _ranges_from_affected(cve: dict) -> list[dict]:
             if not versions and a.get("defaultStatus") == "affected":
                 out.append(_row(vendor, product))
             for v in versions:
-                if v.get("status") != "affected":
+                if v.get("status") != "affected" or v.get("versionType") == "original_commit_for_fix":
                     continue
+                if any(_COMMIT.fullmatch(str(v.get(k) or "")) for k in ("version", "lessThan", "lessThanOrEqual")):
+                    continue  # source code commits, which cannot be compared with a version number
                 text = str(v.get("version") or "").strip()
                 bounds = _BOUND.findall(text)
                 if bounds:  # GitHub style: ">= 1.0, < 1.2.3"
@@ -130,9 +183,9 @@ def parse_cve(item: dict) -> tuple[dict, list[dict]] | None:
 
 
 # --- ingestion ---
-def _store(db: Session, batch: list[tuple[dict, list[dict]]]) -> int:
+def _store(db: Session, batch: list[tuple[dict, list[dict]]], force: bool = False) -> int:
     known = dict(db.execute(select(CVE.id, CVE.modified).where(CVE.id.in_([r["id"] for r, _ in batch]))).all())
-    fresh = [(r, c) for r, c in batch if known.get(r["id"]) != r["modified"]]
+    fresh = [(r, c) for r, c in batch if force or known.get(r["id"]) != r["modified"]]
     new = [r for r, _ in fresh if r["id"] not in known]
     old = [r for r, _ in fresh if r["id"] in known]
     if old:
@@ -147,7 +200,7 @@ def _store(db: Session, batch: list[tuple[dict, list[dict]]]) -> int:
     return len(fresh)
 
 
-def load_feed(db: Session, stream) -> int:
+def load_feed(db: Session, stream, force: bool = False) -> int:
     """Stream a (gunzipped) NVD feed. A yearly file is far too big to json.load."""
     changed, batch, rejected = 0, {}, []
     for item in ijson.items(stream, "vulnerabilities.item", use_float=True):
@@ -157,10 +210,10 @@ def load_feed(db: Session, stream) -> int:
         else:
             batch[parsed[0]["id"]] = parsed
         if len(batch) >= BATCH:
-            changed += _store(db, list(batch.values()))
+            changed += _store(db, list(batch.values()), force)
             batch = {}
     if batch:
-        changed += _store(db, list(batch.values()))
+        changed += _store(db, list(batch.values()), force)
     for i in range(0, len(rejected), BATCH):
         db.execute(delete(CVE).where(CVE.id.in_(rejected[i:i + BATCH])))
     db.commit()
@@ -177,25 +230,32 @@ def _download(http: httpx.Client, url: str):
     return tmp
 
 
+def _mark(db: Session, key: str) -> datetime | None:
+    """When this feed was last loaded with the current parser."""
+    row = db.get(Setting, key)
+    parser, _, at = row.value.partition("|") if row else ("", "", "")
+    return datetime.fromisoformat(at) if parser == PARSER else None
+
+
 def ingest_nvd(db: Session, http: httpx.Client) -> int:
     """Yearly feeds once, then the 'modified' feed, which covers the last 8 days."""
-    mark = db.get(Setting, "nvd_modified_at")
-    stale = mark is None or now() - datetime.fromisoformat(mark.value) > timedelta(days=7)
+    last = _mark(db, "nvd_modified_at")
+    stale = last is None or now() - last > timedelta(days=7)
     changed = 0
+
+    def load(name, key, force):
+        started = now()
+        with _download(http, NVD.format(name)) as f, gzip.open(f) as feed:
+            n = load_feed(db, feed, force)
+        db.merge(Setting(key=key, value=f"{PARSER}|{started.isoformat()}"))
+        db.commit()
+        return n
     for year in config.nvd_years():
-        key = f"nvd_year_{year}"
-        if stale or db.get(Setting, key) is None:
+        done = _mark(db, f"nvd_year_{year}")
+        if stale or done is None:
             log.info("loading NVD %s", year)
-            with _download(http, NVD.format(year)) as f, gzip.open(f) as feed:
-                changed += load_feed(db, feed)
-            db.merge(Setting(key=key, value=now().isoformat()))
-            db.commit()
-    started = now()
-    with _download(http, NVD.format("modified")) as f, gzip.open(f) as feed:
-        changed += load_feed(db, feed)
-    db.merge(Setting(key="nvd_modified_at", value=started.isoformat()))
-    db.commit()
-    return changed
+            changed += load(year, f"nvd_year_{year}", done is None)
+    return changed + load("modified", "nvd_modified_at", last is None)
 
 
 def _bulk_update(db: Session, rows: list[dict]) -> None:
@@ -220,116 +280,50 @@ def apply_kev(db: Session, ids: set[str]) -> int:
     return len(changed)
 
 
-# --- matching ---
-def _targets(p: Product) -> tuple[str, dict[str, str]]:
-    """(vendor, {cpe product name: version to compare})."""
-    c = split_cpe(p.cpe) if p.cpe else None
-    if c:
-        return c["vendor"], {c["product"]: p.version or c["version"]}
-    vendor, name = slug(p.vendor), slug(p.name)
-    names = {name: p.version}
-    brand = vendor.split("_")[0]  # "Microsoft Corporation" / "Microsoft Word" -> also try "word"
-    if brand and name.startswith(brand + "_"):
-        names[name[len(brand) + 1:]] = p.version
-    for n in list(names):
-        m = re.fullmatch(r"(.+?)_v?(\d[\w.]*)", n)  # "Word 2016" -> word, version 2016
-        if m:
-            names.setdefault(m[1], p.version or m[2])
-    return vendor, names
+# --- package identifiers (PURL), answered by OSV ---
+PURL_TYPES = ("apk", "cargo", "composer", "deb", "gem", "golang", "hex", "maven", "npm", "nuget", "pub", "pypi")
+_PURL = re.compile(r"pkg:([a-z][a-z0-9.+\-]*)/([^@?#\s]+)(?:@([^?#\s]+))?(\?[^#\s]*)?(?:#\S*)?", re.I)
+_CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}")
 
 
-def _vendor_ok(want: str, have: str) -> bool:
-    return not want or not have or want == have or want.startswith(have + "_") or have.startswith(want + "_")
+def split_purl(purl: str) -> dict | None:
+    """{type, name, version, base}. base is the PURL without its version."""
+    m = _PURL.fullmatch(purl.strip().replace("/@", "/%40"))
+    if not m:
+        return None
+    kind = m[1].lower()
+    return {"type": kind, "name": unquote(m[2]), "version": unquote(m[3] or ""), "base": f"pkg:{kind}/{m[2]}{m[4] or ''}"}
 
 
-def _describe(r: CpeRange, by: str, unversioned: bool) -> str:
-    if r.version not in ("*", "-", ""):
-        span = r.version
-    else:
-        span = " ".join(f"{op} {v}" for op, v in ((">=", r.start_incl), (">", r.start_excl),
-                                                  ("<=", r.end_incl), ("<", r.end_excl)) if v) or "all versions"
-    extra = " (your version is not set)" if unversioned else ""
-    return f"{by}: {r.vendor}/{r.product} {span}{extra}"[:300]
-
-
-def match_product(db: Session, p: Product) -> dict[str, str]:
-    """{cve_id: why it matched}"""
-    vendor, names = _targets(p)
+def ask_osv(http: httpx.Client, purl: str, version: str) -> dict[str, str]:
+    """{cve id: advisory id} for a package. Without a version OSV lists everything ever reported."""
+    body = {"package": {"purl": split_purl(purl)["base"]}}
+    if version:
+        body["version"] = version
     found: dict[str, str] = {}
-    for r in db.scalars(select(CpeRange).where(CpeRange.product.in_(list(names)))):
-        if r.cve_id in found or not _vendor_ok(vendor, r.vendor):
-            continue
-        user = parse_user_version(names[r.product])
-        if affects(user, r):
-            found[r.cve_id] = _describe(r, "CPE" if p.cpe else "name", user is None)
-    return found
+    for _ in range(20):
+        r = http.post(OSV_API, json=body)
+        r.raise_for_status()
+        data = r.json()
+        for v in data.get("vulns", []):
+            if not v.get("withdrawn"):
+                for name in (v["id"], *(v.get("aliases") or []), *(v.get("upstream") or [])):
+                    if m := _CVE_ID.search(name):
+                        found.setdefault(m[0], v["id"])
+        if not data.get("next_page_token"):
+            return found
+        body["page_token"] = data["next_page_token"]
+    raise RuntimeError("OSV sent too many pages")
 
 
-def _alert_severity(c: CVE) -> str:
-    return "critical" if c.kev else c.severity
-
-
-def _item(c: CVE, p: Product, why: str = "") -> Item:
-    bits = [f"CVSS {c.cvss}" if c.cvss is not None else "not scored yet"]
-    if c.epss is not None:
-        bits.append(f"EPSS {c.epss:.1%}")
-    if c.kev:
-        bits.append("known exploited (CISA KEV)")
-    name = " ".join(x for x in (p.vendor, p.name, p.version) if x)
-    return Item(f"{c.id} affects {name}{why}", f"{', '.join(bits)}\n{c.summary[:500]}", _alert_severity(c), f"#/cve/{c.id}")
-
-
-def sync_product(db: Session, p: Product) -> int:
-    """Bring a product's CVE links up to date and alert on what changed. Caller commits."""
-    found = match_product(db, p)
-    links = {link.cve_id: link for link in db.scalars(select(CVEProduct).where(CVEProduct.product_id == p.id))}
-    for cve_id, link in links.items():
-        if cve_id not in found and link.status == "open":
-            db.delete(link)
-    new_ids = [i for i in found if i not in links]
-    items = []
-    for i in range(0, len(new_ids), BATCH):
-        for c in db.scalars(select(CVE).where(CVE.id.in_(new_ids[i:i + BATCH]))):
-            db.add(CVEProduct(cve_id=c.id, product_id=p.id, matched_on=found[c.id],
-                              seen_severity=c.severity, seen_kev=c.kev))
-            items.append(_item(c, p))
-    changed = select(CVEProduct, CVE).join(CVE).where(
-        CVEProduct.product_id == p.id, CVEProduct.status == "open",
-        (CVE.severity != CVEProduct.seen_severity) | (CVE.kev != CVEProduct.seen_kev))
-    with db.no_autoflush:
-        for link, c in db.execute(changed).all():
-            if link.cve_id not in found or link.cve_id in new_ids:
-                continue
-            if c.kev and not link.seen_kev:
-                items.append(_item(c, p, " and is now known exploited"))
-            elif RANK.get(c.severity, 0) != RANK.get(link.seen_severity, 0):
-                items.append(_item(c, p, f" (severity {link.seen_severity or 'unrated'} → {c.severity or 'unrated'})"))
-            link.seen_severity, link.seen_kev, link.matched_on = c.severity, c.kev, found[c.id]
-    raise_alerts(db, p.user_id, "cve", items, f"CVE updates for {p.name}", f"#/vulns?product={p.id}")
-    return len(new_ids)
-
-
-def run(db: Session) -> str:
-    problems = []
-    with httpx.Client(timeout=120, follow_redirects=True, headers={"User-Agent": config.USER_AGENT}) as http:
-        changed = ingest_nvd(db, http)
-        # Scores are enrichment: if either source is down, still match and alert on the CVEs.
-        try:
-            with _download(http, EPSS) as f, gzip.open(f, "rt") as text:
-                apply_epss(db, text)
-        except Exception as e:
-            db.rollback()
-            problems.append(f"EPSS: {e}")
-        try:
-            r = http.get(KEV)
-            r.raise_for_status()
-            apply_kev(db, {v["cveID"] for v in r.json()["vulnerabilities"]})
-        except Exception as e:
-            db.rollback()
-            problems.append(f"KEV: {e}")
-    links = 0
-    for p in db.scalars(select(Product).where(Product.active)).all():
-        links += sync_product(db, p)
-        db.commit()
-    message = f"{changed} CVEs added or updated, {links} new matches"
-    return message + ("; skipped " + "; ".join(problems) if problems else "")
+def refresh_osv(p: Product, http: httpx.Client) -> None:
+    """Updates p.osv. If OSV cannot be reached the previous answer is kept and the problem is noted."""
+    if not p.purl:
+        p.osv, p.osv_error = {}, ""
+        return
+    version = parse_user_version(p.version or split_purl(p.purl)["version"])
+    single = version[0] if version and version[0] == version[1] else ""
+    try:
+        p.osv, p.osv_error = ask_osv(http, p.purl, single), ""
+    except Exception as e:
+        p.osv_error = f"Could not ask OSV about this package: {e}"[:500]

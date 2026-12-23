@@ -1,14 +1,14 @@
 # Architecture
 
 ```
-Browser ──JSON──> API (FastAPI) ──> Database <── Worker ──> NVD, EPSS, CISA KEV
+Browser ──JSON──> API (FastAPI) ──> Database <── Worker ──> NVD, EPSS, CISA KEV, OSV
                                                         ──> Ransomware.live
                                                         ──> Have I Been Pwned
                                                         ──> Watched pages
                                                         ──> Email server
 ```
 
-The API and the worker are separate processes that share only the database. The API also calls out in three cases: loading a ransomware group's details, sending a test email, and looking up a watched page's address when it is saved.
+The API and the worker are separate processes that share only the database. The API also calls out in four cases: looking up a product's PURL, loading a ransomware group's details, sending a test email, and looking up a watched page's address when it is saved.
 
 ## Code map
 
@@ -17,7 +17,7 @@ The API and the worker are separate processes that share only the database. The 
 | `backend/app/routers/` | HTTP endpoints: check input and ownership, then call a service |
 | `backend/app/services/` | The actual logic, usable without HTTP |
 | `backend/app/worker.py` | Scheduler and job list |
-| `backend/app/models.py` | Tables. Every change needs a migration in `backend/migrations/` |
+| `backend/app/models.py` | Tables. Every change needs a migration in `backend/migrations/`. Do not use batch rebuilds on existing tables: on SQLite they delete rows in linked tables |
 | `backend/app/security.py` | Passwords, sessions, throttling, encrypted settings, audit log |
 | `backend/app/manage.py` | Command-line tasks |
 | `frontend/app.js`, `ui.js` | Pages, and the shared parts they are built from |
@@ -32,7 +32,13 @@ The API and the worker are separate processes that share only the database. The 
 
 ## How things work
 
-**CVE matching.** NVD's yearly files are loaded once, then the "modified" file daily. If a CVE has no CPE data from NVD, the reporter's own product list is used. A product matches when its name (or CPE), vendor and version fit; the reason is stored with the match. More than 10 new matches at once become one summary alert.
+**CVE data.** `services/cve.py` loads NVD's yearly files once, then the "modified" file daily. If a CVE has no CPE data from NVD, the reporter's own product list is used. When `parse_cve` changes, raise `PARSER` there: stored CVEs are then read again.
+
+**CVE matching.** `services/matching.py`. A match is *confirmed* when the vendor, product, single version, version limits and platform all fit. Anything unclear makes it *possible*, with the reason stored in `doubt`. CVEs limited to another platform are left out. Products with a PURL are looked up at OSV.dev instead of by name; CVEs older than the loaded years are then fetched from NVD three at a time, to respect its limit.
+
+**Names.** NVD splits some products over several names (nginx is mostly `nginx_open_source`). These are never guessed: the user picks them, and they are stored in `Product.also`.
+
+**Decisions.** An analyst's decision is never overwritten by new data. It is looked at again only when the product itself is edited, when a fixed CVE starts matching again, or when an accepted risk reaches its review date. More than 10 new matches at once become one summary alert.
 
 **Findings.** Each finding has a fingerprint, unique per indicator. When retention removes a finding's text the fingerprint stays, so the same hit is never reported twice. Other people's email addresses and long numbers are masked before anything is saved.
 

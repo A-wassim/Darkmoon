@@ -21,15 +21,16 @@ async function dashboard() {
     !d.cve_loaded && h('div', { class: 'panel' }, 'CVE data is still loading. The first import takes several minutes; products are matched as soon as it finishes.'),
     h('div', { class: 'stats' },
       stat(d.new_findings, 'findings to review', '#/findings?status=new'),
-      stat(d.open_cves, 'open CVEs on your products', '#/vulns'),
-      stat(d.kev_cves, 'of those known exploited', '#/vulns?kev=true'),
+      stat(d.open_cves, 'confirmed CVEs to fix', '#/vulns?confidence=confirmed'),
+      stat(d.kev_cves, 'of those known exploited', '#/vulns?confidence=confirmed&kev=true'),
+      stat(d.possible_cves, 'possible CVEs to check', '#/vulns?confidence=possible'),
       stat(d.victims_week, 'ransomware victims this week', '#/victims?days=7')),
     h('div', { class: 'cols' },
       h('section', { class: 'panel' }, h('h2', {}, 'CVEs to fix first'),
         d.top_cves.length ? h('ul', { class: 'list' }, d.top_cves.map(c => h('li', {},
           h('div', { class: 'row' }, h('a', { href: `#/cve/${c.id}` }, c.id), severity(c.severity), kev(c),
             h('span', { class: 'muted small' }, `${c.product}, ${percent(c.epss)} exploit likelihood`)), clamp(c.summary))))
-          : h('p', { class: 'muted' }, d.products ? 'No open CVEs match your products.' : ['Nothing to match yet. ', h('a', { href: '#/products' }, 'Add a product')])),
+          : h('p', { class: 'muted' }, d.products ? 'No confirmed CVEs are open on your products.' : ['Nothing to match yet. ', h('a', { href: '#/products' }, 'Add a product')])),
       h('section', { class: 'panel' }, h('h2', {}, 'Latest findings'),
         d.recent_findings.length ? h('ul', { class: 'list' }, d.recent_findings.map(f => h('li', {},
           h('div', { class: 'row' }, h('a', { href: `#/findings/${f.id}` }, f.title), severity(f.severity)),
@@ -148,17 +149,25 @@ async function sources() {
 }
 
 // --- products and CVEs ---
+const PLATFORMS = [['', 'Not sure'], ['windows', 'Windows'], ['linux', 'Linux'], ['macos', 'macOS'], ['android', 'Android'], ['ios', 'iPhone or iPad']];
+const IMPORTANCE = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High'], ['critical', 'Critical: the business stops without it']];
+
 function editProduct(p) {
   formDialog(p ? 'Edit product' : 'Add product', [
-    { name: 'name', label: 'Product', required: true, placeholder: 'nginx', hint: 'Pick a suggestion when there is one: exact names match best.' },
-    { name: 'vendor', label: 'Vendor', placeholder: 'f5' },
-    { name: 'version', label: 'Version', placeholder: '1.24.0', hint: 'One version, or a range such as 1.20 - 1.24. Leave empty to match every version.' },
-    { name: 'cpe', label: 'CPE (optional)', placeholder: 'cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*', hint: 'The official product ID. If set, it is used instead of the names above.' },
-    { name: 'context', label: 'Role', placeholder: 'Critical server' },
+    { name: 'name', label: 'Product', required: true, placeholder: 'chrome', hint: 'Start typing and pick a suggestion. It fills in the exact names used in CVE data.' },
+    { name: 'vendor', label: 'Vendor', placeholder: 'google', hint: 'Without it, matches can only be possible, never confirmed.' },
+    { name: 'version', label: 'Version', placeholder: '120.0', hint: 'The exact version you run. It is usually under Help or About.' },
+    { name: 'platform', label: 'Runs on', type: 'select', options: PLATFORMS, hint: 'Leaves out CVEs that only affect other systems.' },
+    { name: 'importance', label: 'How important is it?', type: 'select', options: IMPORTANCE, hint: 'CVEs on important products are listed first.' },
+    { name: 'context', label: 'Note', placeholder: 'Reception PC' },
+    { name: 'cpe', label: 'CPE (optional, for experts)', placeholder: 'cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*', hint: 'The official product ID. If set, it replaces the names above.' },
+    { name: 'purl', label: 'PURL (optional, for software libraries)', placeholder: 'pkg:pypi/django@4.2', hint: 'Checked against OSV.dev, a public database. The package name and version are sent there.' },
     { name: 'active', label: 'Monitoring is on', type: 'checkbox' },
-  ], p || { active: true }, async v => {
-    await api(p ? `/products/${p.id}` : '/products', { method: p ? 'PUT' : 'POST', body: v });
+  ], p || { active: true, importance: 'normal', platform: '' }, async v => {
+    const saved = await api(p ? `/products/${p.id}` : '/products', { method: p ? 'PUT' : 'POST', body: v });
     render();
+    if (!p || p.name !== saved.name || p.vendor !== saved.vendor) chooseNames(saved, true);
+    if (saved.osv_error) toast('Saved, but OSV.dev could not be reached. It is tried again every day.');
   }, form => {
     const box = h('div', { class: 'suggest', hidden: true });
     const { name, vendor } = form.elements;
@@ -178,19 +187,72 @@ function editProduct(p) {
   });
 }
 
+// CVE data often splits one product over several names. Only the user knows which ones they run.
+async function chooseNames(p, quiet) {
+  const rows = await api(`/products/${p.id}/names`);
+  if (!rows.length) { if (!quiet) toast('CVE data has no other names for this product.'); return; }
+  const boxes = rows.map(r => h('input', { type: 'checkbox', value: r.name, checked: r.chosen }));
+  const d = dialog('Is your product also one of these?', h('div', {},
+    h('p', {}, `CVE data uses more than one name for products like ${p.name}. Tick the ones you really use, so none of their CVEs are missed. Leave the others empty.`),
+    h('div', {}, rows.map((r, i) => h('label', { class: 'check' }, boxes[i], h('span', {}, r.name.replace('/', ' / '), h('span', { class: 'muted small' }, `  ${r.cves} CVEs`)))))), {
+    actions: [h('button', { onclick: () => d.close() }, 'Close without changes'), h('button', { class: 'primary', onclick: act(async () => {
+      await api(`/products/${p.id}/names`, { method: 'PUT', body: { names: boxes.filter(b => b.checked).map(b => b.value) } });
+      d.close();
+      render();
+    }) }, 'Save')],
+  });
+}
+
 async function products() {
+  const link = (n, p, confidence) => (n ? h('a', { href: `#/vulns?product=${p.id}&confidence=${confidence}` }, n) : '0');
   return [
     head('Products', button('Add product', () => editProduct(null), 'primary')),
-    h('p', { class: 'lead' }, 'Software you run. New CVEs are matched against this list every day.'),
+    h('p', { class: 'lead' }, 'Software you run. New CVEs are matched against this list every day. When you update something, change its version here: CVEs that no longer apply are marked fixed for you.'),
     table([
-      ['Product', p => [h('b', {}, [p.vendor, p.name].filter(Boolean).join(' ')), p.cpe && h('div', {}, h('code', {}, p.cpe))]],
-      ['Version', p => p.version || 'Any'], ['Role', p => p.context || '–'], ['Monitoring', p => (p.active ? 'On' : 'Paused')],
-      ['Open CVEs', p => (p.open_cves ? h('a', { href: `#/vulns?product=${p.id}` }, p.open_cves) : '0'), 'num'],
+      ['Product', p => [h('b', {}, [p.vendor, p.name].filter(Boolean).join(' ')), p.also.length > 0 && h('div', { class: 'small muted wrap' }, 'Also: ' + p.also.join(', ')), p.context && h('div', { class: 'small muted' }, p.context),
+        (p.cpe || p.purl) && h('div', { class: 'wrap' }, h('code', {}, p.purl || p.cpe)), p.osv_error && h('div', { class: 'error small wrap' }, p.osv_error)]],
+      ['Version', p => p.version || (p.purl.match(/@([^@?#/]+)(?:[?#].*)?$/) || [])[1] || h('span', { class: 'tag medium' }, 'Not set')], ['Runs on', p => (PLATFORMS.find(x => x[0] === p.platform && x[0]) || ['', '–'])[1]],
+      ['Importance', p => label(p.importance)], ['Monitoring', p => (p.active ? 'On' : 'Paused')],
+      ['Confirmed', p => link(p.confirmed, p, 'confirmed'), 'num'], ['Possible', p => link(p.possible, p, 'possible'), 'num'],
       ['', p => h('div', { class: 'row' }, button('Edit', () => editProduct(p)),
+        !p.cpe && !p.purl && button('Other names', () => chooseNames(p)),
         button('Delete', () => confirmDialog('Delete product', `Delete ${p.name} and its CVE history?`, 'Delete',
           async () => { await api(`/products/${p.id}`, { method: 'DELETE' }); render(); }), 'danger'))],
     ], await api('/products'), { empty: 'No products yet. Add one to see which CVEs affect it.' }),
   ];
+}
+
+const DECISIONS = {
+  confirmed: ['Yes, it affects us', 'Stays on the list to fix.'],
+  rejected: ['No, it does not affect us', 'Leaves the list. Not reported again unless you change the product.'],
+  fixed: ['Fixed', 'You updated the software or closed the hole another way.'],
+  accepted: ['Accept the risk', 'You know about it and choose to live with it. You are told if it gets worse.'],
+  ignored: ['Ignore', 'Leaves the list without any further alerts.'],
+  open: ['Reopen', 'Goes back on the list to fix.'],
+};
+const STATUS = { open: 'Open', fixed: 'Fixed', accepted: 'Risk accepted', ignored: 'Ignored', rejected: 'Not affected' };
+const ACTIONS = { ...STATUS, confirmed: 'Confirmed', reopened: 'Reopened', added: 'Added by hand' };
+const sureness = c => h('span', { class: `tag ${c.confidence === 'confirmed' ? 'high' : 'none'}` }, label(c.confidence));
+
+function decideDialog(ids, start, done) {
+  const hint = d => DECISIONS[d][1];
+  formDialog(ids.length === 1 ? 'What did you decide?' : `Decide on ${ids.length} CVEs`, [
+    { name: 'decision', label: 'Decision', type: 'select', options: Object.entries(DECISIONS).map(([k, v]) => [k, v[0]]), hint: hint(start) },
+    { name: 'note', label: 'Reason', type: 'textarea', hint: 'Kept in the history. Needed when you accept a risk.' },
+    { name: 'review_by', label: 'Remind me to review it on (optional)', type: 'date' },
+  ], { decision: start }, async v => {
+    await api('/vulns/decide', { method: 'POST', body: { ids, decision: v.decision, note: v.note, review_by: (v.decision === 'accepted' && v.review_by) || null } });
+    toast('Saved');
+    done();
+  }, form => {
+    const update = () => {
+      const d = form.elements.decision.value;
+      form.elements.decision.parentElement.querySelector('small').textContent = hint(d);
+      form.elements.review_by.parentElement.hidden = d !== 'accepted';
+    };
+    form.elements.decision.addEventListener('change', update);
+    update();
+  });
 }
 
 const range = a => {
@@ -199,45 +261,71 @@ const range = a => {
     .filter(x => x[1]).map(x => x.join(' ')).join(', ') || 'All versions';
 };
 
+const NEEDS = Object.fromEntries(PLATFORMS);
 async function showCve(id, done) {
-  const c = await api(`/cves/${encodeURIComponent(id)}`);
-  const set = (link, status) => act(async () => {
-    await api(`/vulns/${link.link_id}`, { method: 'PATCH', body: { status } });
-    d.close();
-    toast(status === 'open' ? 'Reopened' : `Marked as ${status}. No more alerts for this CVE on this product.`);
-  });
+  const [c, prods] = await Promise.all([api(`/cves/${encodeURIComponent(id)}`), api('/products')]);
+  let again = false;
+  const reopen = () => { again = true; d.close(); showCve(id, done).catch(e => toast(e.message)); };
+  const choose = (x, start) => () => decideDialog([x.link_id], start, reopen);
+  const free = prods.filter(p => !c.links.some(x => x.product_id === p.id));
+  const pick = h('select', { 'aria-label': 'Product' }, free.map(p => h('option', { value: p.id }, [p.vendor, p.name, p.version].filter(Boolean).join(' '))));
   const d = dialog(c.id, h('div', {}, facts([
     ['Severity', [severity(c.severity), c.cvss !== null ? ` CVSS ${c.cvss} ` : ' ', kev(c)]], ['Vector', c.vector && h('code', {}, c.vector)],
     ['Exploit likelihood', c.epss !== null ? `${percent(c.epss)} in the next 30 days (EPSS)` : null],
     ['Published', date(c.published)], ['Updated', date(c.modified)],
     ['Official pages', [external(`https://nvd.nist.gov/vuln/detail/${c.id}`), h('br'), external(`https://www.cve.org/CVERecord?id=${c.id}`)]],
   ]), h('p', { class: 'prose' }, c.summary),
-  c.links.length ? [h('h3', {}, 'Your products'), table([['Product', x => h('b', {}, x.product)], ['Why it matched', x => x.matched_on], ['Status', x => label(x.status)],
-    ['', x => h('div', { class: 'row' }, x.status === 'open'
-      ? [h('button', { onclick: set(x, 'fixed') }, 'Mark fixed'), h('button', { onclick: set(x, 'ignored') }, 'Ignore')]
-      : h('button', { onclick: set(x, 'open') }, 'Reopen'))]], c.links)] : null,
+  c.links.length ? h('h3', {}, 'Your products') : null,
+  c.links.map(x => h('div', { class: 'match' },
+    h('div', { class: 'row' }, h('b', {}, x.product), x.status === 'open' ? sureness(x) : h('span', { class: 'tag good' }, STATUS[x.status])),
+    h('p', { class: 'small' }, `Matched on: ${x.matched_on}`),
+    x.status === 'open' && x.doubt && h('p', { class: 'small' }, h('b', {}, 'Please check: '), x.doubt + '.'),
+    x.reason && h('p', { class: 'small wrap' }, `Reason: ${x.reason}`), x.review_by && h('p', { class: 'small' }, `Review on ${date(x.review_by)}`),
+    h('div', { class: 'row' }, x.status !== 'open' ? h('button', { onclick: choose(x, 'open') }, 'Change decision')
+      : [x.confidence === 'possible' && [h('button', { onclick: choose(x, 'confirmed') }, 'It affects us'), h('button', { onclick: choose(x, 'rejected') }, 'It does not')],
+        h('button', { onclick: choose(x, 'fixed') }, 'Mark fixed'), h('button', { onclick: choose(x, 'accepted') }, 'Accept risk')]))),
+  c.history.length ? h('details', {}, h('summary', {}, `Decision history (${c.history.length})`), table([
+    ['When', x => time(x.at), 'nowrap'], ['Product', x => x.product], ['Decision', x => ACTIONS[x.action] || x.action], ['Reason', x => x.note || '–', 'wrap'], ['By', x => (x.actor === 'system' ? 'Automatic' : x.actor), 'wrap'],
+  ], c.history)) : null,
   c.affected.length ? h('details', {}, h('summary', {}, `Affected products (${c.affected.length}${c.affected.length === 200 ? '+' : ''})`),
-    table([['Vendor', a => a.vendor], ['Product', a => a.product], ['Versions', range]], c.affected)) : null,
+    table([['Vendor', a => a.vendor], ['Product', a => a.product], ['Versions', range], ['Only on', a => a.needs.split(',').map(n => (n && NEEDS[n]) || n).join(', ') || '–']], c.affected)) : null,
   c.references.length ? h('details', {}, h('summary', {}, `References (${c.references.length})`),
-    h('ul', { class: 'list wrap' }, c.references.map(u => h('li', {}, external(u))))) : null), {
-    wide: true, onclose: done, actions: [h('button', { onclick: () => d.close() }, 'Close')],
+    h('ul', { class: 'list wrap' }, c.references.map(u => h('li', {}, external(u))))) : null,
+  free.length ? h('details', {}, h('summary', {}, 'Does it affect a product that is not listed?'), h('div', { class: 'row filters' }, pick,
+    button('Add', async () => { await api(`/cves/${c.id}/link`, { method: 'POST', body: { product_id: Number(pick.value) } }); toast('Added'); reopen(); }))) : null), {
+    wide: true, onclose: () => { if (!again) done(); }, actions: [h('button', { onclick: () => d.close() }, 'Close')],
   });
 }
 
 async function vulns(params, id) {
   const prods = await api('/products');
+  const chosen = new Set();
+  const bar = h('div', { class: 'row filters', hidden: true }), count = h('b', {});
+  const all = h('input', { type: 'checkbox', 'aria-label': 'Select all on this page', onchange: () => {
+    list.el.querySelectorAll('tbody input[type=checkbox]').forEach(b => { b.checked = all.checked; all.checked ? chosen.add(Number(b.value)) : chosen.delete(Number(b.value)); });
+    show();
+  } });
+  const show = () => { bar.hidden = !chosen.size; count.textContent = `${chosen.size} selected`; };
+  bar.append(count, h('button', { onclick: () => decideDialog([...chosen], 'fixed', list.reload) }, 'Decide'));
   const list = listing('/vulns', [
     { name: 'q', label: 'Search CVEs' },
     { name: 'product', label: 'Product', options: [['', 'All products'], ...prods.map(p => [String(p.id), [p.vendor, p.name, p.version].filter(Boolean).join(' ')])] },
-    { name: 'status', label: 'Status', options: [['open', 'Open'], ['fixed', 'Fixed'], ['ignored', 'Ignored']] },
-    { name: 'kev', label: 'Exploitation', options: [['', 'Any'], ['true', 'Known exploited']] },
-    { name: 'sort', label: 'Sort by', options: [['cvss', 'Highest CVSS'], ['epss', 'Highest EPSS'], ['published', 'Newest']] },
+    { name: 'confidence', label: 'Match', options: [['', 'Confirmed and possible'], ['confirmed', 'Confirmed'], ['possible', 'Possible']] },
+    { name: 'status', label: 'Status', options: Object.entries(STATUS) },
+    { name: 'kev', label: 'Exploitation', options: [['', 'Exploited or not'], ['true', 'Known exploited']] },
+    { name: 'sort', label: 'Sort by', options: [['priority', 'Fix first'], ['cvss', 'Highest CVSS'], ['epss', 'Highest EPSS'], ['published', 'Newest']] },
   ], [
-    ['CVE', c => [h('b', {}, c.id), ' ', kev(c)], 'nowrap'], ['Severity', c => [severity(c.severity), h('div', { class: 'num small muted' }, c.cvss ?? '')]],
-    ['EPSS', c => percent(c.epss), 'num'], ['Product', c => c.product], ['Summary', c => clamp(c.summary), 'text'], ['Published', c => date(c.published), 'nowrap'],
-  ], { initial: { status: 'open', sort: 'cvss', ...params }, onclick: c => showCve(c.id, list.reload), empty: 'No CVEs match.' });
+    [all, c => h('input', { type: 'checkbox', value: c.link_id, 'aria-label': `Select ${c.id}`, onchange: e => { e.target.checked ? chosen.add(c.link_id) : chosen.delete(c.link_id); show(); } })],
+    ['CVE', c => [h('b', {}, c.id), ' ', kev(c)], 'nowrap'],
+    [h('span', { title: 'What to fix first, from 0 to 100. Combines severity, known exploitation, exploit likelihood and how important the product is.' }, 'Priority'), c => c.priority, 'num'],
+    ['Severity', c => [severity(c.severity), h('div', { class: 'num small muted' }, c.cvss ?? '')]], ['EPSS', c => percent(c.epss), 'num'],
+    ['Product', c => c.product], ['Match', c => [sureness(c), c.doubt && h('div', { class: 'small muted' }, label(c.doubt))], 'match-cell'],
+    ['Summary', c => clamp(c.summary), 'text'], ['Published', c => date(c.published), 'nowrap'],
+  ], { initial: { status: 'open', sort: 'priority', ...params }, onload: () => { chosen.clear(); all.checked = false; show(); },
+    onclick: c => showCve(c.id, list.reload).catch(e => toast(e.message)), empty: 'No CVEs match.' });
   if (id) showCve(id, list.reload).catch(e => toast(e.message));
-  return [head('Vulnerabilities'), list.el];
+  return [head('Vulnerabilities', button('Look up a CVE', () => formDialog('Look up a CVE', [{ name: 'id', label: 'CVE number', placeholder: 'CVE-2026-12345', required: true }], {},
+    async v => { const c = await api(`/cves/${encodeURIComponent(v.id.trim())}`); showCve(c.id, list.reload); }))), bar, list.el];
 }
 
 // --- ransomware ---
@@ -398,7 +486,7 @@ async function users() {
   ], await api('/users'))];
 }
 
-const JOBS = { cve: 'CVE data', ransomware: 'Ransomware data', indicators: 'Indicator checks', email: 'Email', retention: 'Clean-up' };
+const JOBS = { cve: 'CVE data', older_cves: 'Older CVEs for packages', ransomware: 'Ransomware data', indicators: 'Indicator checks', email: 'Email', retention: 'Clean-up' };
 async function system() {
   const status = j => {
     if (j.requested) return h('span', { class: 'tag medium' }, 'Queued');

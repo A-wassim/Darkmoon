@@ -13,6 +13,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
 h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
 h2 { font-size: 15px; margin: 0 0 12px; }
@@ -42,7 +43,7 @@ main { padding: 26px 32px 60px; max-width: 1320px; width: 100%; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px; margin-bottom: 18px; }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 18px; }
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 18px; }
 .stats a { padding: 16px 18px; color: inherit; text-decoration: none; border-left: 1px solid var(--line); }
 .stats a:first-child { border-left: 0; }
 .stats a:hover { background: var(--hover); }
@@ -59,8 +60,12 @@ tr.unread td:first-child { box-shadow: inset 3px 0 var(--accent); }
 tr.unread { font-weight: 600; }
 td.nowrap { white-space: nowrap; }
 td.text { min-width: 260px; }
+td.match-cell { min-width: 170px; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 400; }
 .empty { padding: 36px 18px; text-align: center; color: var(--muted); }
+.match { border-top: 1px solid var(--line); padding: 12px 0; }
+.match p { margin: 4px 0; }
+.match .row:last-child { margin-top: 8px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { padding: 9px 0; border-top: 1px solid var(--line); }
 .list li:first-child { border-top: 0; padding-top: 0; }
@@ -124,5 +129,5 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-
   main { padding: 18px 16px 40px; }
   .cols { grid-template-columns: minmax(0, 1fr); }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stats a:nth-child(3) { border-left: 0; }
+  .stats a:nth-child(odd) { border-left: 0; }
 }

@@ -84,7 +84,13 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(200))
     version: Mapped[str] = mapped_column(String(80), default="")
     cpe: Mapped[str] = mapped_column(String(300), default="")
+    purl: Mapped[str] = mapped_column(String(300), default="")
+    platform: Mapped[str] = mapped_column(String(10), default="")  # "" = not said, else a services.cve.PLATFORMS key
+    importance: Mapped[str] = mapped_column(String(10), default="normal")  # low | normal | high | critical
     context: Mapped[str] = mapped_column(String(200), default="")
+    also: Mapped[list] = mapped_column(JSON, default=list)  # other "vendor/product" names chosen by the user
+    osv: Mapped[dict] = mapped_column(JSON, default=dict)  # {cve id: advisory id}, the last OSV answer for the PURL
+    osv_error: Mapped[str] = mapped_column(Text, default="")
     active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
@@ -117,6 +123,7 @@ class CpeRange(Base):
     start_excl: Mapped[str | None] = mapped_column(String(200))
     end_incl: Mapped[str | None] = mapped_column(String(200))
     end_excl: Mapped[str | None] = mapped_column(String(200))
+    needs: Mapped[str] = mapped_column(String(300), default="")  # platforms it is limited to, comma separated
 
 
 class CVEProduct(Base):
@@ -126,12 +133,29 @@ class CVEProduct(Base):
     cve_id: Mapped[str] = mapped_column(ForeignKey("cves.id", ondelete="CASCADE"), index=True)
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
     matched_on: Mapped[str] = mapped_column(String(300))
-    status: Mapped[str] = mapped_column(String(10), default="open")  # open | fixed | ignored
+    confidence: Mapped[str] = mapped_column(String(10), default="possible")  # confirmed | possible
+    doubt: Mapped[str] = mapped_column(String(300), default="")  # why it is only possible
+    reviewed: Mapped[bool] = mapped_column(default=False)  # an analyst confirmed it; matching no longer changes that
+    current: Mapped[bool] = mapped_column(default=True)  # still matches today
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open | fixed | accepted | ignored | rejected
+    reason: Mapped[str] = mapped_column(Text, default="")
+    review_by: Mapped[datetime | None] = mapped_column(UTCDateTime)
     seen_severity: Mapped[str] = mapped_column(String(10), default="")
     seen_kev: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
     cve: Mapped[CVE] = relationship()
     product: Mapped[Product] = relationship()
+
+
+class CVEDecision(Base):
+    """History of what was decided about a CVE on a product, and by whom."""
+    __tablename__ = "cve_decisions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    link_id: Mapped[int] = mapped_column(ForeignKey("cve_products.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    actor: Mapped[str] = mapped_column(String(254))
+    action: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str] = mapped_column(Text, default="")
 
 
 class RansomGroup(Base):

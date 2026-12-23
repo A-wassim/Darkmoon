@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -5,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import config, manage
-from app.db import engine
+from app.db import Base, engine
 from app.models import User
 from app.security import get_setting, set_setting
 from app.worker import lock_worker
@@ -19,7 +20,7 @@ def versioned(db):
     with engine.begin() as c:
         c.exec_driver_sql("DROP TABLE IF EXISTS alembic_version")
         c.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
-        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0001')")
+        c.exec_driver_sql("INSERT INTO alembic_version VALUES ('0002')")
     yield db
     db.close()
     with engine.begin() as c:
@@ -74,3 +75,47 @@ def test_data_folder_is_private():
     config.DATA_DIR.chmod(0o755)
     config.ensure_data_dir()
     assert config.DATA_DIR.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("url", ["sqlite", "server"])
+def test_update_from_first_version_keeps_data(url, tmp_path):
+    """A real 0001 database with data in it, upgraded by the command run.sh uses."""
+    env = os.environ | {"DATA_DIR": str(tmp_path / "data"), "BACKUP_DIR": str(tmp_path / "b")}
+    if url == "sqlite":
+        env["DATABASE_URL"] = f"sqlite:///{tmp_path}/data/cti.db"
+    elif engine.dialect.name == "sqlite":
+        pytest.skip("no server database")
+    else:
+        Base.metadata.drop_all(engine)
+    script = """
+import sys
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from app.db import Base, engine
+from app import manage
+cfg = Config(); cfg.set_main_option("script_location", str(manage.BACKEND / "migrations"))
+command.upgrade(cfg, "0001")
+with engine.begin() as c:
+    for q in ["INSERT INTO users (id,email,password_hash,role,is_active,notify_email,email_alerts,created_at) VALUES (1,'a','h','admin',true,'',true,'2026-01-01')",
+              "INSERT INTO products (id,user_id,vendor,name,version,cpe,context,active,created_at) VALUES (1,1,'f5','nginx','1','','',true,'2026-01-01')",
+              "INSERT INTO cves (id,summary,severity,vector,published,modified,kev,\\"references\\") VALUES ('CVE-1','s','high','','2026-01-01','2026-01-01',false,'[]')",
+              "INSERT INTO cve_products (id,cve_id,product_id,matched_on,status,seen_severity,seen_kev,created_at) VALUES (1,'CVE-1',1,'m','ignored','high',false,'2026-01-01')",
+              "INSERT INTO job_runs (name,requested,message) VALUES ('cve',false,'')"]:
+        c.execute(text(q))
+manage.migrate(None); manage.migrate(None)
+from app.db import SessionLocal
+from app.models import CVEProduct, JobRun, Product
+with SessionLocal() as db:
+    x, p = db.query(CVEProduct).one(), db.query(Product).one()
+    assert (x.status, x.confidence, x.current, x.reviewed) == ("ignored", "possible", True, False)
+    assert (p.importance, p.osv, p.purl) == ("normal", {}, "") and db.query(JobRun).one().requested
+"""
+    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, env=env)
+    assert r.returncode == 0, r.stderr[-1500:]
+    if url == "sqlite":
+        assert len(list((tmp_path / "b").iterdir())) == 1  # backed up once, before the update
+    else:
+        Base.metadata.drop_all(engine)
+        with engine.begin() as c:
+            c.exec_driver_sql("DROP TABLE alembic_version")

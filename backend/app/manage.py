@@ -1,5 +1,6 @@
 """Maintenance commands: python -m app.manage <command>"""
 import argparse
+import os
 import secrets
 import shutil
 import sqlite3
@@ -8,6 +9,8 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import select
 
 from . import config
@@ -18,11 +21,18 @@ from .validation import email as valid_email
 from .worker import lock_worker
 
 BACKEND = Path(__file__).resolve().parents[1]
+BACKUPS = Path(os.getenv("BACKUP_DIR", config.ROOT / "backups"))
 
 
 def migrate(_) -> None:
+    """Updates the database structure. An existing SQLite database is backed up first."""
     cfg = Config()
     cfg.set_main_option("script_location", str(BACKEND / "migrations"))
+    if engine.dialect.name == "sqlite" and Path(engine.url.database).exists():
+        with engine.connect() as c:
+            current = MigrationContext.configure(c).get_current_revision()
+        if current and current != ScriptDirectory.from_config(cfg).get_current_head():
+            print(f"Updating the database. Backup saved to {_backup_to(BACKUPS)}")
     command.upgrade(cfg, "head")
 
 
@@ -120,11 +130,11 @@ def main() -> None:
     p.add_argument("email")
     p.set_defaults(func=create_admin)
     p = sub.add_parser("backup")
-    p.add_argument("--dir", default=str(config.ROOT / "backups"))
+    p.add_argument("--dir", default=str(BACKUPS))
     p.set_defaults(func=backup)
     p = sub.add_parser("restore")
     p.add_argument("backup", help="a folder made by the backup command")
-    p.add_argument("--dir", default=str(config.ROOT / "backups"), help="where to save the current data first")
+    p.add_argument("--dir", default=str(BACKUPS), help="where to save the current data first")
     p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     p.set_defaults(func=restore)
     args = parser.parse_args()

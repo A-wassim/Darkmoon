@@ -135,6 +135,7 @@ export function listing(endpoint, filters, columns, options = {}) {
     try {
       const data = await api(endpoint + query(state));
       if (mine !== latest) return;
+      options.onload?.();
       const pages = Math.max(1, Math.ceil(data.total / data.size));
       const go = n => () => { state.page = n; load(); };
       body.replaceChildren(table(columns, data.items, options), h('div', { class: 'row small muted' },
