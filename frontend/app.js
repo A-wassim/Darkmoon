@@ -320,7 +320,7 @@ async function vulns(params, id) {
     [h('span', { title: 'What to fix first, from 0 to 100. Combines severity, known exploitation, exploit likelihood and how important the product is.' }, 'Priority'), c => c.priority, 'num'],
     ['Severity', c => [severity(c.severity), h('div', { class: 'num small muted' }, c.cvss ?? '')]], ['EPSS', c => percent(c.epss), 'num'],
     ['Product', c => c.product], ['Match', c => [sureness(c), c.doubt && h('div', { class: 'small muted' }, label(c.doubt))], 'match-cell'],
-    ['Summary', c => clamp(c.summary), 'text'], ['Published', c => date(c.published), 'nowrap'],
+    ['Summary', c => clamp(c.summary), 'text wrap'], ['Published', c => date(c.published), 'nowrap'],
   ], { initial: { status: 'open', sort: 'priority', ...params }, onload: () => { chosen.clear(); all.checked = false; show(); },
     onclick: c => showCve(c.id, list.reload).catch(e => toast(e.message)), empty: 'No CVEs match.' });
   if (id) showCve(id, list.reload).catch(e => toast(e.message));
