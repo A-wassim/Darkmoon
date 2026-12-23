@@ -40,7 +40,7 @@ def check_password(password: str, stored: str | None) -> bool:
 def _fernet() -> Fernet:
     path = config.DATA_DIR / "secret.key"
     if not path.exists():
-        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        config.ensure_data_dir()
         tmp = path.with_name(f"secret.{secrets.token_hex(4)}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:

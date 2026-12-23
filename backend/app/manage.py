@@ -1,6 +1,7 @@
 """Maintenance commands: python -m app.manage <command>"""
 import argparse
 import secrets
+import shutil
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from .db import SessionLocal, engine
 from .models import User
 from .security import hash_password
 from .validation import email as valid_email
+from .worker import lock_worker
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -32,7 +34,7 @@ def create_admin(args) -> None:
         user.role, user.is_active, user.password_hash = "admin", True, hash_password(password)
         db.add(user)
         db.commit()
-    print(f"Admin account ready\n  email:    {address}\n  password: {password}\nChange the password under Settings.")
+    print(f"Admin account ready\n  email:    {address}\n  password: {password}\nChange the password under My account.")
 
 
 def has_users(_) -> None:
@@ -40,17 +42,73 @@ def has_users(_) -> None:
         raise SystemExit(0 if db.scalar(select(User.id).limit(1)) else 1)
 
 
-def backup(args) -> None:
+def _need_sqlite() -> None:
     if engine.dialect.name != "sqlite":
-        raise SystemExit("PostgreSQL: use pg_dump, see the README")
-    out = Path(args.dir)
-    out.mkdir(parents=True, exist_ok=True)
-    target = out / f"cti-{datetime.now():%Y%m%d-%H%M%S}.db"
-    src, dst = sqlite3.connect(engine.url.database), sqlite3.connect(target)
-    src.backup(dst)
-    dst.close()
-    target.chmod(0o600)
-    print(f"{target}\nKeep {config.DATA_DIR / 'secret.key'} with it: saved API keys cannot be read without it.")
+        raise SystemExit("This command is for SQLite. For PostgreSQL see the README.")
+
+
+def _copy_db(source: Path, target: Path) -> None:
+    """SQLite's own backup, which is safe while the app is running."""
+    src, dst = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=60), sqlite3.connect(target, timeout=60)
+    try:
+        src.backup(dst)
+    finally:
+        src.close()
+        dst.close()
+
+
+def _check_db(path: Path) -> None:
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            ok = db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            db.execute("SELECT version_num FROM alembic_version").fetchone()
+            db.execute("SELECT count(*) FROM users").fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        raise SystemExit(f"{path} is not a usable backup: {e}") from e
+    if not ok:
+        raise SystemExit(f"{path} is damaged")
+
+
+def _backup_to(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = folder / f"cti-{datetime.now():%Y%m%d-%H%M%S-%f}"
+    target.mkdir(mode=0o700)
+    _copy_db(Path(engine.url.database), target / "cti.db")
+    _check_db(target / "cti.db")
+    key = config.DATA_DIR / "secret.key"
+    if key.exists():
+        shutil.copy2(key, target / "secret.key")
+    return target
+
+
+def backup(args) -> None:
+    _need_sqlite()
+    print(f"Backup saved and checked: {_backup_to(Path(args.dir))}\n"
+          "Keep it private: it holds your data and the key to your saved passwords.")
+
+
+def restore(args) -> None:
+    """Replaces the current database. The current one is backed up first."""
+    _need_sqlite()
+    source = Path(args.backup)
+    _check_db(source / "cti.db")
+    lock = lock_worker()
+    if lock is None:
+        raise SystemExit("The platform is running. Stop it first (Ctrl+C where run.sh runs).")
+    with lock:
+        if not args.yes and input("Replace the current database with this backup? Type yes: ").strip() != "yes":
+            raise SystemExit("Nothing changed")
+        current = Path(engine.url.database)
+        if current.exists():
+            print(f"Current data saved to {_backup_to(Path(args.dir))}")
+        _copy_db(source / "cti.db", current)
+        if (source / "secret.key").exists():
+            shutil.copy2(source / "secret.key", config.DATA_DIR / "secret.key")
+        migrate(args)
+    print("Restored. Start the platform again with ./run.sh")
 
 
 def main() -> None:
@@ -64,6 +122,11 @@ def main() -> None:
     p = sub.add_parser("backup")
     p.add_argument("--dir", default=str(config.ROOT / "backups"))
     p.set_defaults(func=backup)
+    p = sub.add_parser("restore")
+    p.add_argument("backup", help="a folder made by the backup command")
+    p.add_argument("--dir", default=str(config.ROOT / "backups"), help="where to save the current data first")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.set_defaults(func=restore)
     args = parser.parse_args()
     args.func(args)
 

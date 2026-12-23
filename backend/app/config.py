@@ -15,6 +15,13 @@ TOR_PROXY = os.getenv("TOR_PROXY", "socks5h://127.0.0.1:9050")
 USER_AGENT = "cti-platform/1.0"
 
 
+def ensure_data_dir() -> None:
+    """Create the data folder, readable by this account only (it holds the database and the key)."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if DATA_DIR.stat().st_mode & 0o077:
+        DATA_DIR.chmod(0o700)
+
+
 def nvd_years() -> list[int]:
     """Yearly NVD feeds to load. More years find older CVEs but take longer and use more disk."""
     raw = os.getenv("NVD_YEARS", "")

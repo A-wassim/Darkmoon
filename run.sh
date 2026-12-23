@@ -1,21 +1,40 @@
 #!/usr/bin/env bash
 # Runs the platform without Docker: ./run.sh [admin-email]
 set -euo pipefail
+umask 077  # new files are readable by this account only
 cd "$(dirname "$0")"
 if [ ! -x .venv/bin/uvicorn ]; then
   python3 -m venv .venv
   .venv/bin/pip install -q -r backend/requirements.txt
 fi
 PY="$PWD/.venv/bin/python"
+PORT="${PORT:-8000}"
 cd backend
+if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+  echo "Port $PORT is already in use. Is the platform already running?" >&2
+  exit 1
+fi
 "$PY" -m app.manage migrate
 if ! "$PY" -m app.manage has-users; then
   email="${1:-}"
   [ -n "$email" ] || read -rp "Email for the first admin account: " email
   "$PY" -m app.manage create-admin "$email"
 fi
+
 "$PY" -m app.worker &
 worker=$!
-trap 'kill $worker 2>/dev/null; wait $worker 2>/dev/null || true' EXIT
-echo "Open http://localhost:${PORT:-8000}  (Ctrl+C to stop)"
-"$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "${PORT:-8000}" --log-level warning
+"$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --log-level warning &
+web=$!
+stopping=
+trap 'stopping=1' INT TERM HUP
+echo "Open http://localhost:$PORT  (Ctrl+C to stop)"
+
+# If either half stops, stop the other too: a website without its worker would look fine but monitor nothing.
+code=0
+wait -n "$worker" "$web" || code=$?
+[ -n "$stopping" ] || echo "The worker or the web server stopped unexpectedly. Shutting down." >&2
+kill "$worker" "$web" 2>/dev/null || true
+while kill -0 "$worker" 2>/dev/null || kill -0 "$web" 2>/dev/null; do wait "$worker" "$web" || true; done
+[ -z "$stopping" ] || { echo "Stopped."; exit 0; }
+[ "$code" -ne 0 ] || code=1
+exit "$code"

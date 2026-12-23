@@ -1,10 +1,12 @@
-"""Background worker: python -m app.worker. Run exactly one."""
+"""Background worker: python -m app.worker. A lock makes sure only one runs."""
+import fcntl
 import logging
 import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
+from . import config
 from .db import SessionLocal, now
 from .models import JobRun
 from .services import cve, darkweb, notify, ransomware
@@ -20,6 +22,21 @@ JOBS = {
     "email": (notify.send_pending, None),
     "retention": (darkweb.purge, timedelta(hours=24)),
 }
+
+
+def lock_worker():
+    """Hold the returned file for as long as the lock is needed. None if a worker already runs.
+
+    The system drops the lock when the process ends, even after a crash, so it never goes stale.
+    """
+    config.ensure_data_dir()
+    f = open(config.DATA_DIR / "worker.lock", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
 
 
 def is_due(run: JobRun | None, interval: timedelta | None) -> bool:
@@ -61,6 +78,9 @@ def execute(name: str) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its URLs contain watched email addresses
+    lock = lock_worker()
+    if lock is None:
+        raise SystemExit("The platform is already running with this data folder. Stop it first.")
     stop = threading.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
@@ -78,6 +98,7 @@ def main() -> None:
                 log.exception("scheduler tick failed")
             stop.wait(TICK_SECONDS)
         log.info("stopping after current jobs finish")
+    lock.close()
 
 
 if __name__ == "__main__":

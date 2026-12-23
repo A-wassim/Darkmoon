@@ -36,7 +36,7 @@ def now() -> datetime:
 def make_engine(url: str):
     if not url.startswith("sqlite"):
         return create_engine(url, pool_pre_ping=True)
-    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.ensure_data_dir()
     eng = create_engine(url, connect_args={"timeout": 60, "check_same_thread": False})
 
     @event.listens_for(eng, "connect")
