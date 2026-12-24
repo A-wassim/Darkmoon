@@ -55,5 +55,21 @@ jobs:
           sleep 5
           docker compose ps
           docker compose logs worker | grep "worker started"
+      - name: Backup and restore work as documented in docs/USAGE.md
+        run: |
+          docker compose exec -T api python -c "from app.security import _fernet; _fernet()"
+          docker compose exec -T db pg_dump -U cti -Fc cti > cti.dump
+          docker compose cp api:/data/secret.key .
+          docker compose down -v
+          docker compose up -d
+          for i in $(seq 30); do curl -skf https://localhost/api/healthz && break; sleep 3; done
+          if docker compose exec -T api python -m app.manage has-users; then echo "The new installation is not empty"; exit 1; fi
+          docker compose stop api worker
+          docker compose exec -T db pg_restore -U cti -d cti --clean --if-exists < cti.dump
+          docker compose run --rm -T --no-deps api sh -c 'umask 077; cat > /data/secret.key' < secret.key
+          docker compose start api worker
+          for i in $(seq 30); do curl -skf https://localhost/api/healthz && break; sleep 3; done
+          docker compose exec -T api python -m app.manage has-users
+          docker compose exec -T api cat /data/secret.key | cmp - secret.key
       - if: failure()
         run: docker compose logs --tail 100

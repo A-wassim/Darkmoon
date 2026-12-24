@@ -7,3 +7,7 @@ backups/
 *.log
 .idea/
 .vscode/
+secret.key
+*.db
+*.db-*
+*.dump

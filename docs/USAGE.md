@@ -111,7 +111,17 @@ docker compose exec api python -m app.manage create-admin you@example.com
 | Include Tor for `.onion` pages | `docker compose --profile tor up -d` |
 | Back up the database | `docker compose exec -T db pg_dump -U cti -Fc cti > cti.dump` |
 | Back up the encryption key | `docker compose cp api:/data/secret.key .` |
-| Restore into a running, new installation | `docker compose stop api worker`, then `docker compose exec -T db pg_restore -U cti -d cti --clean --if-exists < cti.dump`, then `docker compose cp secret.key api:/data/secret.key` and `docker compose start api worker` |
+
+To restore, start a new installation, then run this in the folder with your two backup files. It replaces all data in the new installation:
+
+```bash
+docker compose stop api worker
+docker compose exec -T db pg_restore -U cti -d cti --clean --if-exists < cti.dump
+docker compose run --rm -T --no-deps api sh -c 'umask 077; cat > /data/secret.key' < secret.key
+docker compose start api worker
+```
+
+Keep both backup files private. The key only exists once you have saved an API key or email password.
 
 It starts with an empty database of its own and does not use the one from `run.sh`.
 
@@ -124,4 +134,4 @@ It starts with an empty database of its own and does not use the one from `run.s
 - There is no two-factor login. Keep the platform on your own machine or a trusted network.
 - Ahmia is not used, because its robots.txt forbids automated searches.
 
-How it works inside: [docs/ARCHITECTURE.md](ARCHITECTURE.md)
+How it works inside: [Architecture](ARCHITECTURE.md)
