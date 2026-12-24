@@ -42,7 +42,7 @@ Get alerts in the app and by email. Choose the topics and the minimum severity, 
 
 ## Install
 
-Needs Linux and Python 3.12.
+Needs Linux and Python 3.12. On Ubuntu or Debian, first run `sudo apt install git python3-venv`.
 
 ```bash
 git clone https://github.com/A-wassim/Darkmoon.git darkmoon
@@ -52,7 +52,7 @@ cd darkmoon
 
 Open <http://localhost:8000> and sign in with the password shown in the terminal. The first CVE import takes about a minute. Stop with `Ctrl+C`.
 
-For servers there is a [Docker setup](docs/USAGE.md#docker) with PostgreSQL and HTTPS.
+To run it in a virtual machine and start it automatically, see [Running on a server](docs/USAGE.md#running-on-a-server). There is also a [Docker setup](docs/USAGE.md#docker) with PostgreSQL and HTTPS.
 
 ### Optional extras
 

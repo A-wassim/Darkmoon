@@ -6,8 +6,11 @@ cd "$(dirname "$0")"
 # Install on the first start and whenever the list changes. The hashes make pip refuse altered packages.
 if ! cmp -s backend/requirements.txt .venv/installed.txt; then
   echo "Installing the required packages..."
-  [ -x .venv/bin/python ] || python3 -m venv .venv
-  .venv/bin/pip install -q --require-hashes -r backend/requirements.txt
+  if ! .venv/bin/python -m pip --version >/dev/null 2>&1 && ! python3 -m venv .venv; then
+    echo "Python's venv module is missing. On Ubuntu or Debian: sudo apt install python3-venv" >&2
+    exit 1
+  fi
+  .venv/bin/python -m pip install -q --require-hashes -r backend/requirements.txt
   cp backend/requirements.txt .venv/installed.txt
 fi
 PY="$PWD/.venv/bin/python"

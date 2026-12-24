@@ -42,9 +42,47 @@ All optional. Enter them under **Settings → Data sources**. They are stored en
 | Ransomware.live (free, from <https://www.ransomware.live/my>) | Ransom notes and most indicators of compromise, and much faster collection. The service without a key is [not meant for business use](https://www.ransomware.live/api) |
 | Have I Been Pwned (paid) | Checking email addresses |
 
+## Running on a server
+
+Install it in your home folder on the server and start it once with `./run.sh you@example.com` to create your account. Then stop it and let the system start it from now on. Run this in the project folder:
+
+```bash
+sudo tee /etc/systemd/system/darkmoon.service > /dev/null <<EOF
+[Unit]
+Description=Darkmoon CTI
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=$USER
+WorkingDirectory=$PWD
+ExecStart=$PWD/run.sh
+Restart=on-failure
+RestartSec=30
+KillMode=mixed
+TimeoutStopSec=150
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl enable --now darkmoon
+```
+
+| Task | Command |
+|---|---|
+| Is it running? | `systemctl status darkmoon` |
+| Stop, start, restart | `sudo systemctl stop darkmoon`, `start`, `restart` |
+| Logs | `journalctl -u darkmoon -f` |
+
+It only answers on the server itself, which keeps it off the network. To open it from your own computer, use an SSH tunnel and then visit <http://localhost:8000>:
+
+```bash
+ssh -L 8000:localhost:8000 user@server-address
+```
+
 ## Update
 
-Stop the platform, then run `git pull` and `./run.sh`. If the database structure changed, a backup is made first.
+Stop the platform, then run `git pull` and start it again. If the database structure changed, a backup is made first.
 
 ## Back up and restore
 
@@ -75,7 +113,7 @@ Run these from the `backend` folder too.
 |---|---|
 | New password for an admin, or a new admin | `../.venv/bin/python -m app.manage create-admin you@example.com` |
 | Update the database structure (`run.sh` does this) | `../.venv/bin/python -m app.manage migrate` |
-| Install the test tools, once | `../.venv/bin/pip install -r requirements-dev.txt` |
+| Install the test tools, once | `../.venv/bin/python -m pip install -r requirements-dev.txt` |
 | Run the tests (they use a temporary database) | `../.venv/bin/python -m pytest` |
 
 Logs appear in the terminal. To keep them as well: `./run.sh 2>&1 | tee darkmoon.log`. Job results and the activity log are under **System**.
