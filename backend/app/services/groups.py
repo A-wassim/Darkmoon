@@ -3,6 +3,7 @@
 The free API allows one request a minute per endpoint, so the worker collects groups one by one,
 the ones people are looking at and the most active first. A key is much faster and adds notes and IoCs.
 """
+import logging
 import re
 import time
 from datetime import timedelta
@@ -18,6 +19,7 @@ from ..security import get_setting
 from .darkweb import EMAIL
 from .ransomware import Api, _date, _pick, _plain, _rows, load_month, missing_months, parse_profile
 
+log = logging.getLogger("cti.groups")
 MAX_NOTES = 10
 REFRESH = timedelta(days=7)
 
@@ -127,6 +129,7 @@ def fetch_group(db: Session, g: RansomGroup, api: Api) -> str:
             known.add((i.type, i.value))
     for (kind, value), (source, conf) in found.items():
         if (kind, value[:1000]) not in known:
+            known.add((kind, value[:1000]))
             db.add(IoC(group_name=g.name, type=kind, value=value[:1000], source=source, confidence=conf))
     g.detail_at, g.detail_pro, g.wanted_at = now(), api.pro, None
     db.commit()
@@ -171,12 +174,16 @@ def collect(db: Session) -> str | None:
                 name = group.name
                 try:
                     done.append(f"{name}: {fetch_group(db, group, api)}")
-                except httpx.HTTPStatusError as e:  # one broken group must not hold up all the others
+                except (RuntimeError, httpx.TransportError):  # bad key, rate limit or no connection: all groups are affected
+                    raise
+                except Exception as e:  # one broken group must not hold up all the others
                     db.rollback()
+                    log.warning("group %s: %s", name, e)
                     group = db.get(RansomGroup, name)
                     group.detail_at, group.wanted_at = now() - REFRESH + timedelta(days=1), None
                     db.commit()
-                    done.append(f"{name}: failed with HTTP {e.response.status_code}, next try tomorrow")
+                    why = f"with HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else f"({type(e).__name__})"
+                    done.append(f"{name}: failed {why}, next try tomorrow")
                 done.append(f"{db.scalar(select(func.count()).select_from(RansomGroup).where(_waiting(api.pro)))} groups to go")
     except Exception:
         _next_collect = time.monotonic() + 300

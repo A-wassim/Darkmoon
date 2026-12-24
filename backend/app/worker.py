@@ -79,6 +79,14 @@ def execute(name: str) -> None:
         db.commit()
 
 
+def run_job(name: str) -> None:
+    """execute() reports what goes wrong inside a job. This catches the rest, such as a locked database."""
+    try:
+        execute(name)
+    except Exception:
+        log.exception("could not run job %s", name)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its URLs contain watched email addresses
@@ -98,7 +106,7 @@ def main() -> None:
                     due = [n for n, (_, every) in JOBS.items() if is_due(db.get(JobRun, n), every)]
                 for name in due:
                     if name not in running or running[name].done():
-                        running[name] = pool.submit(execute, name)
+                        running[name] = pool.submit(run_job, name)
             except Exception:
                 log.exception("scheduler tick failed")
             wake = time.monotonic() + TICK_SECONDS

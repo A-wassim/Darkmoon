@@ -75,3 +75,13 @@ def test_key_pasted_with_spaces(db, make_user, client_for):
     db.merge(Setting(key="ransomware_live_key", value=_fernet().encrypt(b" old-key ").decode()))  # saved before this was checked
     db.commit()
     assert get_setting(db, "ransomware_live_key") == "old-key"
+
+
+def test_password_reset_ends_old_logins(db, make_user, client_for, capsys):
+    from types import SimpleNamespace
+
+    from app import manage
+    c = client_for(make_user("a@example.com", "admin"))
+    assert c.get("/api/me").status_code == 200
+    manage.create_admin(SimpleNamespace(email="a@example.com"))
+    assert c.get("/api/me").status_code == 401

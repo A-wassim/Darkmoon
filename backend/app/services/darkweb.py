@@ -157,7 +157,7 @@ def fetch_text(url: str) -> tuple[str, str]:
         raise FetchError(f"HTTP {status}")
     if not ctype.startswith(("text/", "application/xml", "application/rss", "application/atom", "application/json")):
         raise FetchError(f"Not a text page ({ctype or 'no content type'})")
-    text = body.decode("utf-8", "replace")
+    text = body.decode("utf-8", "replace").replace("\0", "")
     if "html" not in ctype:
         return "", text
     soup = BeautifulSoup(text, "html.parser")

@@ -309,8 +309,11 @@ def lookup_missing(db: Session) -> str | None:
                 if r.status_code != 404:
                     r.raise_for_status()
                 rows = r.json().get("vulnerabilities", []) if r.status_code == 200 else []
-                parsed = parse_cve(rows[0]) if rows else None
-                if parsed is None:  # rejected or unknown: stop asking until OSV is asked again
+                try:
+                    parsed = parse_cve(rows[0]) if rows else None
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    parsed = None
+                if parsed is None:  # rejected, unknown or unreadable: stop asking until OSV is asked again
                     for p in wanted[cve_id]:
                         p.osv = {k: v for k, v in p.osv.items() if k != cve_id}
                     db.commit()

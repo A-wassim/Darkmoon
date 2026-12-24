@@ -368,3 +368,15 @@ def test_other_names(db, make_user):
     link = db.query(CVEProduct).one()
     assert (link.cve_id, link.confidence) == ("CVE-2026-0001", "confirmed")
     assert [x["chosen"] for x in matching.other_names(db, p)] == [True, False]
+
+
+def test_one_broken_record_does_not_stop_the_import(db):
+    broken = nvd("CVE-2026-0009")
+    del broken["cve"]["published"]
+    assert load(db, broken, nvd("CVE-2026-0001"), {"nonsense": 1}) == 1
+    assert [c.id for c in db.query(CVE)] == ["CVE-2026-0001"]
+
+
+def test_a_changed_format_is_noticed(db):
+    with pytest.raises(RuntimeError, match="format"):
+        load(db, *[{"nonsense": i} for i in range(200)])

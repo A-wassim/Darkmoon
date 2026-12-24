@@ -11,11 +11,11 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from . import config
 from .db import SessionLocal, engine
-from .models import User
+from .models import LoginSession, User
 from .security import hash_password
 from .validation import email as valid_email
 from .worker import lock_worker
@@ -43,6 +43,8 @@ def create_admin(args) -> None:
         user = db.scalar(select(User).where(User.email == address)) or User(email=address)
         user.role, user.is_active, user.password_hash = "admin", True, hash_password(password)
         db.add(user)
+        db.flush()
+        db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))  # whoever is still signed in, is out
         db.commit()
     print(f"Admin account ready\n  email:    {address}\n  password: {password}\nChange the password under My account.")
 

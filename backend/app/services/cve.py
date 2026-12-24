@@ -5,7 +5,6 @@ import io
 import logging
 import re
 import tempfile
-import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
@@ -28,6 +27,7 @@ NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 EPSS_API = "https://api.first.org/data/v1/epss"
 OSV_API = "https://api.osv.dev/v1/query"
 BATCH = 500
+MAX_BROKEN = 100  # in one file
 # Raise this when parse_cve changes: stored CVEs are then read again on the next run.
 PARSER = "2"
 
@@ -202,9 +202,16 @@ def _store(db: Session, batch: list[tuple[dict, list[dict]]], force: bool = Fals
 
 def load_feed(db: Session, stream, force: bool = False) -> int:
     """Stream a (gunzipped) NVD feed. A yearly file is far too big to json.load."""
-    changed, batch, rejected = 0, {}, []
+    changed, batch, rejected, broken = 0, {}, [], 0
     for item in ijson.items(stream, "vulnerabilities.item", use_float=True):
-        parsed = parse_cve(item)
+        try:
+            parsed = parse_cve(item)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            broken += 1
+            log.warning("skipped an unreadable CVE record: %s %s", type(e).__name__, e)
+            if broken > MAX_BROKEN:
+                raise RuntimeError("Too many unreadable CVE records. NVD may have changed its format") from e
+            continue
         if parsed is None:
             rejected.append(item["cve"]["id"])
         else:

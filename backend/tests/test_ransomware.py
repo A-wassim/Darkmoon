@@ -204,3 +204,28 @@ def test_library_api(db, make_user, client_for):
     assert c.post("/api/ransom/groups/akira/refresh").json()["outdated"]
     db.expire_all()
     assert db.get(RansomGroup, "akira").wanted_at is not None
+
+
+def test_notes_with_nul_characters(db, monkeypatch):
+    """Some real notes are UTF-16 read as UTF-8. PostgreSQL refuses the NUL characters in them."""
+    set_setting(db, "ransomware_live_key", "k")
+    group(db)
+    for y, m in ransomware._months(now()):
+        db.add(Setting(key=ransomware._month_key(y, m), value="x"))
+    db.commit()
+    note = "\0".join("Write to x@evil.example now")
+    fake_api(monkeypatch, {"/yara/akira": httpx.Response(200, text="rule\0 a"), "/ransomnotes/akira": ["n"], "/ransomnotes/akira/n": {"content": note}})
+    assert "1 YARA files, 1 notes, 1 IoCs" in groups.collect(db)
+    assert {f.content for f in db.query(RansomFile)} == {"rule a", "Write to x@evil.example now"}
+
+
+def test_unexpected_answer_skips_only_that_group(db, monkeypatch):
+    group(db, "odd", wanted_at=now())
+    group(db, "good")
+    for y, m in ransomware._months(now()):
+        db.add(Setting(key=ransomware._month_key(y, m), value="x"))
+    db.commit()
+    fake_api(monkeypatch, {"/v2/yara/odd": httpx.Response(200, text="<html>", headers={"content-type": "text/html"})})
+    assert "odd: failed (JSONDecodeError), next try tomorrow" in groups.collect(db)
+    monkeypatch.setattr(groups, "_next_collect", 0.0)
+    assert groups.collect(db).startswith("good: ")

@@ -43,7 +43,7 @@ class Api:
         if r.status_code == 429:
             raise RuntimeError(f"Ransomware.live rate limit reached, retry after {r.headers.get('retry-after', '?')}s")
         r.raise_for_status()
-        return r.text if r.headers.get("content-type", "").startswith("text/plain") else r.json()
+        return r.text.replace("\0", "") if r.headers.get("content-type", "").startswith("text/plain") else r.json()
 
 
 def _rows(data, *keys: str) -> list:
@@ -58,7 +58,8 @@ def _rows(data, *keys: str) -> list:
 
 
 def _pick(d: dict, *keys: str) -> str:
-    return next((str(d[k]).strip() for k in keys if d.get(k)), "")
+    # NUL characters come from UTF-16 texts read as UTF-8. PostgreSQL does not store them.
+    return next((str(d[k]).replace("\0", "").strip() for k in keys if d.get(k)), "")
 
 
 def _date(text: str) -> datetime | None:
