@@ -165,22 +165,22 @@ It starts with an empty database of its own and does not use the one from `run.s
 
 ### Access for a team
 
-Install the Docker setup on a server in your internal network. In `.env`, set `DOMAIN` to one of these:
+For a team on the same internal network. Nothing is opened to the internet; the server only needs outgoing internet access to download its data.
 
-| `DOMAIN` | Certificate |
-|---|---|
-| The server's IP address, for example `192.0.2.50` | Self-signed |
-| An internal name ending in `.internal`, for example `darkmoon.internal`, that your DNS knows | Self-signed |
-| A public name, for example `darkmoon.example.com` | From Let's Encrypt, which must be able to reach the server on port 80 or 443 |
+1. Install the Docker setup on a machine that stays on, and give it a fixed IP address.
+2. In `.env`, set `DOMAIN` to that address, for example `DOMAIN=192.0.2.50`. A name ending in `.internal` also works if your DNS knows it. Other internal endings such as `.lan` do not.
+3. Start it and create the first admin, as shown above.
+4. The admin adds each person under **Users → Add user**. The temporary password is shown once, and is changed under **My account**.
+5. Everyone opens `https://` followed by the address. The browser warns about the self-signed certificate the first time.
+6. Under **Settings**, enter the same address as **Address of this platform**, so that links in emails work.
 
-Other internal endings such as `.lan` do not work, because no certificate can be issued for them.
+To remove the browser warning, install the root certificate on the computers: `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .`
 
-1. Start it and create the first admin, as shown above.
-2. Everyone opens `https://` followed by that address. With a self-signed certificate the browser shows a warning, until you install Caddy's root certificate on the computers: `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .`
-3. The admin adds each person under **Users → Add user**. The temporary password is shown once, and is changed under **My account**.
-4. Under **Settings**, enter the same address as **Address of this platform**, so that links in emails work.
+**In a virtual machine,** set its network to **bridged**. With **NAT**, the usual default, only the computer that runs the VM can reach it. Bridging often does not work over Wi-Fi, so use a network cable.
 
-People outside the network should connect through your VPN. There is no two-factor login, so do not open the server to the internet.
+**If colleagues cannot open it,** check that they can `ping` the address and that no firewall blocks port 443.
+
+There is no two-factor login, so do not forward a port to it on your router.
 
 **What is shared:** ransomware data, CVE data, watched pages and settings. **What is not:** products, indicators, findings, decisions and alerts belong to the user who added them, and others cannot see them.
 
