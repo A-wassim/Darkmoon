@@ -163,6 +163,27 @@ Keep both backup files private. The key only exists once you have saved an API k
 
 It starts with an empty database of its own and does not use the one from `run.sh`.
 
+### Access for a team
+
+Install the Docker setup on a server in your internal network. In `.env`, set `DOMAIN` to one of these:
+
+| `DOMAIN` | Certificate |
+|---|---|
+| The server's IP address, for example `192.0.2.50` | Self-signed |
+| An internal name ending in `.internal`, for example `darkmoon.internal`, that your DNS knows | Self-signed |
+| A public name, for example `darkmoon.example.com` | From Let's Encrypt, which must be able to reach the server on port 80 or 443 |
+
+Other internal endings such as `.lan` do not work, because no certificate can be issued for them.
+
+1. Start it and create the first admin, as shown above.
+2. Everyone opens `https://` followed by that address. With a self-signed certificate the browser shows a warning, until you install Caddy's root certificate on the computers: `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .`
+3. The admin adds each person under **Users → Add user**. The temporary password is shown once, and is changed under **My account**.
+4. Under **Settings**, enter the same address as **Address of this platform**, so that links in emails work.
+
+People outside the network should connect through your VPN. There is no two-factor login, so do not open the server to the internet.
+
+**What is shared:** ransomware data, CVE data, watched pages and settings. **What is not:** products, indicators, findings, decisions and alerts belong to the user who added them, and others cannot see them.
+
 ## Limits
 
 - Indicators of compromise are collected automatically and can contain mistakes. Check the list before you block anything with it.

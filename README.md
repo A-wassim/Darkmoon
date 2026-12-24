@@ -52,7 +52,7 @@ cd darkmoon
 
 Open <http://localhost:8000> and sign in with the password shown in the terminal. The first CVE import takes about a minute. Stop with `Ctrl+C`.
 
-To run it in a virtual machine and start it automatically, see [Running on a server](docs/USAGE.md#running-on-a-server). There is also a [Docker setup](docs/USAGE.md#docker) with PostgreSQL and HTTPS.
+To run it in a virtual machine and start it automatically, see [Running on a server](docs/USAGE.md#running-on-a-server). For several people, use the [team setup](docs/USAGE.md#access-for-a-team) with Docker, PostgreSQL and HTTPS.
 
 ### Optional extras
 
@@ -66,6 +66,7 @@ To run it in a virtual machine and start it automatically, see [Running on a ser
 ## Good to know
 
 - This is a **beta** without two-factor login. Run it on your own machine or a trusted network, not on the open internet.
+- Several people can use one installation, but each user has their own products, indicators, findings and alerts. There is no shared team workspace yet.
 - Only monitor pages you are allowed to access. Darkmoon never logs in to sites and follows `robots.txt`.
 - Ransomware.live data is for internal use only and may not be republished.
 
